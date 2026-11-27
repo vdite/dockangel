@@ -14,6 +14,16 @@ Selbst gehosteter Sicherheits-Wächter für deine Docker-Apps, angelehnt an Tool
 
 > ClamAV allein findet keine Schwachstellen, nur Malware-Signaturen. Deshalb ist für die CVEs Trivy dabei.
 
+## So sieht es aus
+
+**Übersicht:** alle Container nach App gruppiert, mit Schwachstellen je Schweregrad, verfügbaren Fixes, aktiv ausgenutzten Lücken (KEV) und Malware-Status.
+
+![DockAngel-Übersicht mit allen Containern, Schwachstellen und Malware-Status](assets/screenshots/uebersicht.png)
+
+**Container-Detail:** Malware-Scans mit Umfang und Signaturen, darunter alle Lücken mit Paket, installierter und behobener Version, filterbar nach Schweregrad, Fix und KEV.
+
+![DockAngel-Detailseite eines Containers mit Malware-Scan und Schwachstellenliste](assets/screenshots/container.png)
+
 ## Aufbau
 
 ```
@@ -106,6 +116,10 @@ DockAngel hat einen eingebauten [MCP](https://modelcontextprotocol.io)-Endpunkt.
    ```
 
 3. Danach z. B. fragen: „Welche meiner Container haben aktiv ausgenutzte Lücken, und was davon kann ich selbst beheben?“
+
+So sieht eine Auswertung in Claude Code aus, mit den Daten, die es per MCP vom Server abgefragt hat:
+
+![Claude Code bewertet die DockAngel-Ergebnisse und priorisiert die aktiv ausgenutzten Lücken](assets/screenshots/mcp.png)
 
 | Werkzeug | Zweck |
 |---|---|
