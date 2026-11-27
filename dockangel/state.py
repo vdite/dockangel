@@ -93,6 +93,36 @@ CREATE TABLE IF NOT EXISTS risk_accepted (
     since     TEXT NOT NULL,
     note      TEXT
 );
+-- Gefundene Updates (Digest-Vergleich oder neuere GitHub-Release)
+CREATE TABLE IF NOT EXISTS updates (
+    container       TEXT NOT NULL,
+    kind            TEXT NOT NULL,
+    ref             TEXT NOT NULL,
+    digest          TEXT NOT NULL,
+    version         TEXT NOT NULL,
+    current_version TEXT,
+    major           INTEGER NOT NULL DEFAULT 0,
+    release_url     TEXT,
+    found_at        TEXT NOT NULL,
+    PRIMARY KEY (container, kind, ref, digest, version)
+);
+-- Vorab-Prüfung neuer Images; Schwachstellen liegen in findings unter "update:<digest>"
+CREATE TABLE IF NOT EXISTS update_scans (
+    digest         TEXT PRIMARY KEY,
+    ref            TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    started_at     TEXT NOT NULL,
+    finished_at    TEXT,
+    size           INTEGER NOT NULL DEFAULT 0,
+    error          TEXT,
+    malware_status TEXT,
+    malware_files  INTEGER NOT NULL DEFAULT 0,
+    malware_bytes  INTEGER NOT NULL DEFAULT 0,
+    malware_skipped INTEGER NOT NULL DEFAULT 0,
+    malware_db     TEXT,
+    malware_hits   TEXT,
+    malware_error  TEXT
+);
 """
 
 
@@ -368,6 +398,73 @@ class State:
         except (TypeError, ValueError):
             return []
 
+    # --------------------------------------------------------------- updates
+    def set_updates(self, container: str, candidates: list) -> list:
+        """Ersetzt die Updates eines Containers. Ergebnis: die Kandidaten, die neu dazugekommen sind."""
+        now = now_iso()
+        key = lambda c: (c.kind, c.ref, c.digest, c.version)  # noqa: E731
+        with self.tx() as db:
+            old = {(r["kind"], r["ref"], r["digest"], r["version"]): r for r in
+                   db.execute("SELECT * FROM updates WHERE container = ?", (container,))}
+            db.execute("DELETE FROM updates WHERE container = ?", (container,))
+            db.executemany(
+                "INSERT INTO updates (container, kind, ref, digest, version, current_version, major, release_url, "
+                "found_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(container, c.kind, c.ref, c.digest, c.version, c.current_version, int(c.major), c.release_url,
+                  old[key(c)]["found_at"] if key(c) in old else now) for c in candidates],
+            )
+        return [c for c in candidates if key(c) not in old]
+
+    def updates(self, container: str | None = None) -> list:
+        from .updates import Candidate
+
+        sql = "SELECT * FROM updates" + (" WHERE container = ?" if container else "") + " ORDER BY container, major, kind"
+        return [Candidate(r["container"], r["kind"], r["ref"], r["digest"], r["version"], r["current_version"] or "",
+                          bool(r["major"]), r["release_url"] or "")
+                for r in self.rows(sql, (container,) if container else ())]
+
+    def update_candidate(self, container: str, digest: str):
+        return next((c for c in self.updates(container) if c.digest == digest and c.scannable), None)
+
+    def update_scan(self, digest: str) -> sqlite3.Row | None:
+        return self.row("SELECT * FROM update_scans WHERE digest = ?", (digest,))
+
+    def start_update_scan(self, digest: str, ref: str) -> None:
+        with self.tx() as db:
+            db.execute("INSERT INTO update_scans (digest, ref, status, started_at) VALUES (?, ?, 'running', ?) "
+                       "ON CONFLICT(digest) DO UPDATE SET ref = excluded.ref, status = 'running', "
+                       "started_at = excluded.started_at, finished_at = NULL, error = NULL",
+                       (digest, ref, now_iso()))
+
+    def finish_update_scan(self, digest: str, size: int, malware: MalwareResult | None, error: str = "") -> None:
+        m = malware or MalwareResult(status="")
+        with self.tx() as db:
+            db.execute(
+                "UPDATE update_scans SET status = ?, finished_at = ?, size = ?, error = ?, malware_status = ?, "
+                "malware_files = ?, malware_bytes = ?, malware_skipped = ?, malware_db = ?, malware_hits = ?, "
+                "malware_error = ? WHERE digest = ?",
+                ("error" if error else "done", now_iso(), size, error[:2000] or None, m.status or None, m.files,
+                 m.bytes, m.skipped, m.db_version, json.dumps([h.__dict__ for h in m.hits], ensure_ascii=False),
+                 (m.error or "")[:2000] or None, digest))
+
+    def update_scan_malware(self, row: sqlite3.Row) -> MalwareResult:
+        try:
+            hits = [MalwareHit(**h) for h in json.loads(row["malware_hits"] or "[]")]
+        except (TypeError, ValueError):
+            hits = []
+        return MalwareResult(status=row["malware_status"] or "error", files=row["malware_files"],
+                             bytes=row["malware_bytes"], skipped=row["malware_skipped"], hits=hits,
+                             db_version=row["malware_db"] or "", error=row["malware_error"] or "")
+
+    def update_scan_for(self, digests) -> sqlite3.Row | None:
+        """Fertige Vorab-Prüfung für eines der Digests (RepoDigests eines frisch aktualisierten Images)."""
+        digests = list(digests)
+        if not digests:
+            return None
+        marks = ",".join("?" * len(digests))
+        return self.row(f"SELECT * FROM update_scans WHERE status = 'done' AND digest IN ({marks}) "
+                        "ORDER BY finished_at DESC LIMIT 1", tuple(digests))
+
     # ----------------------------------------------------------- housekeeping
     def prune(self, removed_days: int = 30, activity_days: int = 90, malware_keep: int = 20) -> None:
         now = datetime.now(timezone.utc)
@@ -381,17 +478,16 @@ class State:
                 db.execute("DELETE FROM baseline WHERE container = ?", (name,))
                 db.execute("DELETE FROM malware_scans WHERE container = ?", (name,))
                 db.execute("DELETE FROM risk_accepted WHERE container = ?", (name,))
+                db.execute("DELETE FROM updates WHERE container = ?", (name,))
             # Scan-Ergebnisse für Images, die kein bekannter Container mehr nutzt
-            db.execute(
-                "DELETE FROM findings WHERE image_id NOT IN "
-                "(SELECT image_id FROM containers UNION SELECT prev_image_id FROM containers "
-                "WHERE prev_image_id IS NOT NULL)"
-            )
-            db.execute(
-                "DELETE FROM image_scans WHERE image_id NOT IN "
-                "(SELECT image_id FROM containers UNION SELECT prev_image_id FROM containers "
-                "WHERE prev_image_id IS NOT NULL)"
-            )
+            # Vorab-Prüfungen: behalten, solange das Update noch ansteht, sonst 14 Tage
+            update_cutoff = (now - timedelta(days=14)).isoformat(timespec="seconds")
+            db.execute("DELETE FROM update_scans WHERE digest NOT IN (SELECT digest FROM updates) "
+                       "AND COALESCE(finished_at, started_at) < ?", (update_cutoff,))
+            keep = ("(SELECT image_id FROM containers UNION SELECT prev_image_id FROM containers "
+                    "WHERE prev_image_id IS NOT NULL UNION SELECT 'update:' || digest FROM update_scans)")
+            db.execute(f"DELETE FROM findings WHERE image_id NOT IN {keep}")
+            db.execute(f"DELETE FROM image_scans WHERE image_id NOT IN {keep}")
             db.execute(
                 "DELETE FROM malware_scans WHERE id NOT IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER "
                 "(PARTITION BY container ORDER BY id DESC) AS rn FROM malware_scans) WHERE rn <= ?)",

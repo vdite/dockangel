@@ -41,14 +41,20 @@ class Trivy:
             return "?"
 
     def scan(self, image_id: str) -> TrivyReport:
+        # Kurze Image-ID statt Tag: das Tag kann inzwischen auf ein anderes Image zeigen
+        return self._run(["--image-src", "docker", "--docker-host", self.cfg.docker_host, short_id(image_id)])
+
+    def scan_layout(self, directory: str) -> TrivyReport:
+        """Scannt ein heruntergeladenes Image im OCI-Layout (Vorab-Prüfung eines Updates)."""
+        return self._run(["--input", directory])
+
+    def _run(self, target: list[str]) -> TrivyReport:
         cmd = [
             "trivy", "image",
             "--format", "json",
             "--no-progress",
             "--disable-telemetry",
             "--skip-version-check",
-            "--image-src", "docker",
-            "--docker-host", self.cfg.docker_host,
             "--cache-dir", self.cfg.trivy_cache_dir,
             "--scanners", self.cfg.trivy_scanners,
             "--timeout", self.cfg.trivy_timeout,
@@ -58,8 +64,7 @@ class Trivy:
         if self.cfg.trivy_ignore_unfixed:
             cmd.append("--ignore-unfixed")
         cmd += list(self.cfg.trivy_extra_args)
-        # Kurze Image-ID statt Tag: das Tag kann inzwischen auf ein anderes Image zeigen
-        cmd.append(short_id(image_id))
+        cmd += target
 
         env = dict(os.environ, TMPDIR=self.cfg.tmp_dir)
         log.debug("Running: %s", " ".join(cmd))

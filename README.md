@@ -13,6 +13,7 @@ Self-hosted security guard for your Docker apps, inspired by tools like aikido.d
 - **Before/after on updates:** "this update: +3 new, −9 fixed".
 - **Notifications via Pushover and/or email (SMTP)**, set up directly in the dashboard, with a test message. Malware findings are sent with high priority on Pushover.
 - **Dashboard** with an overview per Compose project, a detail page per container, filters (High and above, fixable only, KEV) and a settings page.
+- **Check updates before installing:** DockAngel notices new images (same tag with a new image, or a newer GitHub release) and checks them with Trivy and ClamAV on demand, before you update.
 - **Accept risk per container:** for legacy apps that cannot be updated without breaking, DockAngel then only reports malware and newly actively exploited vulnerabilities, and leaves them out of the totals.
 - **AI assistant (MCP):** Claude Code and other assistants can query the results directly and help you assess them.
 
@@ -134,7 +135,8 @@ This is what an assessment in Claude Code looks like, based on the data it fetch
 | `list_findings` | Findings of a container, filterable (severity, fixable only, KEV, kind) |
 | `find_vulnerability` | Which containers are affected by a CVE or a package |
 | `get_activity` | Activity log |
-| `trigger_scan` | Start a scan (the only tool that triggers anything) |
+| `scan_update` | Check a new image before updating (download, Trivy, ClamAV) |
+| `trigger_scan` | Start a scan |
 
 The token only grants read access to the scan results. The endpoint never returns Pushover or SMTP credentials. It only accepts requests with a token and JSON, and rejects browser requests from other sites.
 
@@ -154,6 +156,17 @@ Package names, file paths and titles come from the scanned images. A manipulated
 **"Relevant"** means: severity ≥ `NOTIFY_MIN_SEVERITY` (default HIGH), or actively exploited (KEV), or a known malicious package. A finding is reported exactly when it becomes relevant for the first time. That can be a new image, a newly published CVE, an upgraded severity or a new entry in the KEV catalog.
 
 Several updates in quick succession (e.g. Watchtower at 4 a.m.) are bundled into one message (`DEBOUNCE_SECONDS`).
+
+## Check updates before installing
+
+After the daily scan, DockAngel looks for new images without downloading anything:
+
+- **Same tag, new image:** the tag (e.g. `latest` or `16-alpine`) now points to a different image in the registry.
+- **Newer version:** the image label `org.opencontainers.image.source` names the GitHub repository. If there is a newer release there and the matching image exists in the registry, DockAngel offers it. A new major version is marked, and the newest version of your current major version is offered as well.
+
+The overview then shows ⬆ and the version, and a notification is sent once per new version. On the container's detail page, **Check new image** downloads the image once into a temporary folder, verifies every layer against its checksum, scans it with Trivy and ClamAV and deletes it again. Nothing ends up in Docker, the socket proxy stays read-only. The result compares the new image with the running one: malware, vulnerabilities fixed and new, and newly actively exploited ones.
+
+When you then install the update, DockAngel recognizes the checked image by its digest and takes over the malware result instead of scanning again. With `UPDATE_AUTO_SCAN=true`, new images are checked automatically. Locally built images without a registry are never looked up, so no private image names leave your server.
 
 ## Accept risk (legacy apps)
 
@@ -213,6 +226,9 @@ All options with explanations are listed in [`.env.example`](.env.example). The 
 | `CLAMAV_IGNORE_SIGNATURES` / `CLAMAV_IGNORE_PATHS` | – | hide false positives (`*` allowed) |
 | `TRIVY_SCANNERS` | `vuln` | `vuln,secret` additionally finds embedded keys |
 | `OSV_MALWARE_CHECK` | `true` | malicious package check (sends package names to api.osv.dev) |
+| `UPDATE_CHECK` | `true` | daily check for new images (registry and GitHub releases) |
+| `UPDATE_AUTO_SCAN` | `false` | check new images automatically instead of on demand |
+| `GITHUB_TOKEN` | – | optional, for more than 60 GitHub release lookups per hour |
 
 ¹ Without `LANGUAGE`, new installations start in English; installations from before 0.1.4 stay German.
 
@@ -235,10 +251,11 @@ Measured on an Apple M machine (Docker Desktop, ClamAV 1.4.6, Trivy 0.76.2):
   - `cisa.gov` (fallback `raw.githubusercontent.com`) for the KEV catalog
   - `api.osv.dev` for the malicious package check. Only package name, version and ecosystem are sent, no container or host names. Can be disabled with `OSV_MALWARE_CHECK=false`.
   - `api.pushover.net` or your SMTP server for notifications
+  - The registries of your images (e.g. `ghcr.io`, Docker Hub) and `api.github.com` for the update check. GitHub only receives repository names from the image labels. Can be disabled with `UPDATE_CHECK=false`.
 
 ## Limitations (honestly)
 
-- **Scanning happens after the update, not before.** When Watchtower pulls an image and starts it right away, the container is already running before DockAngel is done. With `MALWARE_ACTION=stop`, it is at least stopped immediately on a finding.
+- **Without a pre-update check, scanning happens after the update.** When Watchtower pulls an image and starts it right away, the container is already running before DockAngel is done. Use **Check new image** or `UPDATE_AUTO_SCAN=true` to check first. With `MALWARE_ACTION=stop`, it is at least stopped immediately on a finding.
 - **ClamAV detects known malware** (cryptominers, web shells, known backdoors). New, targeted supply-chain attacks usually go undetected. That is what the OSV check is for, but it also only knows packages that have already been reported.
 - **Volumes and bind mounts are not scanned**, only the container filesystem (image + runtime changes).
 - You cannot fix many CVEs in images yourself, only through an image update. "Fix available" means: the image maintainer could update. Debian-based images also have many vulnerabilities with status "affected" for which Debian plans no fix.

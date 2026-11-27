@@ -93,6 +93,8 @@ services:
       MALWARE_INITIAL_SCAN: "true"
       MALWARE_RESCAN_DAYS: "7"
       OSV_MALWARE_CHECK: "true"
+      UPDATE_CHECK: "true"
+      UPDATE_AUTO_SCAN: "false"
       MCP_TOKEN: ""
     x-casaos:
       envs:
@@ -116,6 +118,10 @@ services:
           description:
             en_us: Notify about new vulnerabilities from this severity (LOW, MEDIUM, HIGH, CRITICAL)
             de_de: Neue Schwachstellen ab diesem Schweregrad melden (LOW, MEDIUM, HIGH, CRITICAL)
+        - container: UPDATE_AUTO_SCAN
+          description:
+            en_us: "Check new images automatically before you update (true) or only on demand in the dashboard (false)"
+            de_de: "Neue Images automatisch vorab prüfen (true) oder nur auf Knopfdruck im Dashboard (false)"
         - container: MCP_TOKEN
           description:
             en_us: Optional token (min. 24 chars) to let an AI assistant such as Claude Code query the results via /mcp

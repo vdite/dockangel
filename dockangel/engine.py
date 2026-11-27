@@ -7,7 +7,9 @@ Trivy und ClamAV nicht um RAM/CPU und die Datenbanken werden nie parallel gelade
 from __future__ import annotations
 
 import logging
+import os
 import queue
+import shutil
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -20,28 +22,34 @@ from .dockerapi import DockerAPI
 from .intel import KEV, OSVMalware
 from .models import KIND_MALICIOUS_PKG, ContainerInfo, ContainerReport, Finding, MalwareResult
 from .notify import Notifier
+from .registry import Registry, RegistryError, parse_ref
 from .state import State
 from .trivy import Trivy, TrivyError
+from .updates import UpdateChecker, candidate_key, compare, layer_chunks, merge_malware
 from .util import age_seconds, falsy, fmt_int, now_iso, short_error, short_id
 
 log = logging.getLogger(__name__)
 
 RETRY_FAILED_SECONDS = 6 * 3600
+PRECHECK_MAX_AGE = 14 * 86400
+UPDATE_CHECK_INTERVAL = 20 * 3600
 
 
 @dataclass
 class Job:
-    kind: str  # reconcile | daily | manual
+    kind: str  # reconcile | daily | manual | update_check | update_scan
     debounce: bool = True
     targets: tuple[str, ...] = ()
     malware: bool = False
     reason: str = ""
+    digest: str = ""  # update_scan: welcher Kandidat
     submitted: str = field(default_factory=now_iso)
 
 
 class Engine:
     def __init__(self, cfg: Config, state: State, docker: DockerAPI, trivy: Trivy, clam: ClamAV,
-                 kev: KEV, osv: OSVMalware, notifier: Notifier):
+                 kev: KEV, osv: OSVMalware, notifier: Notifier, checker: UpdateChecker | None = None,
+                 registry: Registry | None = None):
         self.cfg = cfg
         self.state = state
         self.docker = docker
@@ -50,6 +58,8 @@ class Engine:
         self.kev = kev
         self.osv = osv
         self.notifier = notifier
+        self.checker = checker
+        self.registry = registry
         self.queue: queue.Queue[Job] = queue.Queue()
         self.status = tr("startet", "starting")
         self.next_daily: datetime | None = None
@@ -73,7 +83,9 @@ class Engine:
             out.append(Job("daily"))  # enthält den Abgleich
         elif any(j.kind == "reconcile" for j in jobs):
             out.append(Job("reconcile"))
-        out += [j for j in jobs if j.kind == "manual"]
+        out += [j for j in jobs if j.kind in ("manual", "update_scan")]
+        if any(j.kind == "update_check" for j in jobs):
+            out.append(Job("update_check"))
         return out
 
     def run(self, stop: threading.Event) -> None:
@@ -103,6 +115,10 @@ class Engine:
                 self._daily()
             elif job.kind == "manual":
                 self._manual(job)
+            elif job.kind == "update_check":
+                self._update_check()
+            elif job.kind == "update_scan":
+                self._update_scan(job)
         except Exception as exc:  # noqa: BLE001 - Worker darf nicht sterben
             log.exception("Job %s failed", job.kind)
             self.state.log(None, "error", tr(f"Job {job.kind} fehlgeschlagen", f"Job {job.kind} failed") + f": {exc}")
@@ -182,6 +198,8 @@ class Engine:
                     msg = tr("Neuer Container erkannt", "New container detected")
                 self.state.log(ch.container.name, "info", msg)
                 log.info("%s: %s", ch.container.name, msg)
+                if ch.kind == "updated":
+                    self.state.set_updates(ch.container.name, [])  # wird beim nächsten Update-Check neu ermittelt
             items.append((ch.container, "initial" if initial else ch.kind, ch.prev_image_id))
         # Container, deren Scan noch fehlt (z. B. Abbruch beim letzten Mal) nachholen
         changed = {ch.container.name for ch in changes}
@@ -221,6 +239,7 @@ class Engine:
         self.notifier.send(report.build("daily", reports, self.cfg))
         self.state.prune()
         log.info("Daily scan finished")
+        self._update_check()
 
     def _manual(self, job: Job) -> None:
         live = self._reconcile()
@@ -271,6 +290,10 @@ class Engine:
 
         # 3) Malware-Scan der Container-Dateisysteme (clamd nur einmal pro Durchgang laden)
         targets = [(rep, c) for rep, (c, _, _) in zip(reports, items) if c.name in malware]
+        # Schon vor dem Update geprüft? Dann das Ergebnis übernehmen statt neu zu scannen
+        for rep, c in list(targets):
+            if rep.reason == "updated" and self._reuse_precheck(rep, c):
+                targets.remove((rep, c))
         if targets:
             try:
                 with self.clam.session():
@@ -356,6 +379,124 @@ class Engine:
         return result
 
 
+    # ------------------------------------------------------------- Updates
+    def _reuse_precheck(self, rep: ContainerReport, c: ContainerInfo) -> bool:
+        try:
+            digests = {rd.split("@", 1)[1] for rd in self.docker.inspect_image(c.image_id).get("RepoDigests") or []
+                       if "@" in rd}
+        except Exception:  # noqa: BLE001
+            return False
+        row = self.state.update_scan_for(digests)
+        age = age_seconds(row["finished_at"]) if row else None
+        if row is None or age is None or age > PRECHECK_MAX_AGE or row["malware_status"] not in ("clean", "infected"):
+            return False
+        rep.malware = self.state.update_scan_malware(row)
+        self.state.add_malware_scan(c, "precheck", row["finished_at"], rep.malware)
+        self.state.log(c.name, "info", tr("Malware-Ergebnis aus der Vorab-Prüfung übernommen",
+                                          "Malware result taken from the pre-update check"))
+        log.info("%s: malware result taken from pre-update check (%s)", c.name, row["digest"][:19])
+        return True
+
+    def _update_check(self) -> None:
+        if self.checker is None or not self.cfg.update_check:
+            return
+        self.status = tr("suche nach Updates ...", "checking for updates ...")
+        log.info("Update check starting")
+        live = self._live()
+        found = self.checker.check(live)
+        new = []
+        for name, candidates in found.items():
+            new += self.state.set_updates(name, candidates)
+        self.state.meta_set("last_update_check", now_iso())
+        log.info("Update check finished: %d update(s), %d new", sum(len(v) for v in found.values()), len(new))
+        if not new:
+            return
+        image_ids = {c.name: c.image_id for c in live}
+        if self.cfg.update_auto_scan:
+            done: set[str] = set()
+            for cand in new:
+                if cand.scannable and cand.digest not in done:
+                    done.add(cand.digest)
+                    self._scan_candidate(cand)
+        for cand in new:
+            self.state.log(cand.container, "info", tr("Update verfügbar", "Update available") + ": "
+                           + (cand.version or cand.ref or "?"))
+        self.notifier.send(report.build_updates(new, self._scan_info(new, image_ids), self.cfg))
+
+    def _scan_info(self, candidates, image_ids: dict[str, str]) -> dict:
+        info = {}
+        for cand in candidates:
+            row = self.state.update_scan(cand.digest) if cand.digest else None
+            if row is not None and row["status"] == "done" and cand.container in image_ids:
+                info[(cand.container, cand.digest)] = (row, compare(self.state, image_ids[cand.container],
+                                                                    candidate_key(cand.digest)))
+        return info
+
+    def _update_scan(self, job: Job) -> None:
+        cand = self.state.update_candidate(job.targets[0], job.digest) if job.targets else None
+        if cand is None:
+            log.warning("Pre-update check: unknown candidate %s %s", job.targets, job.digest[:19])
+            return
+        self.kev.refresh()
+        self._scan_candidate(cand)
+        c = self.state.container(cand.container)
+        info = self._scan_info([cand], {cand.container: c["image_id"]} if c else {})
+        row = self.state.update_scan(cand.digest)
+        scanned = info.get((cand.container, cand.digest))
+        self.notifier.send(report.build_update_scan(cand, row, scanned[1] if scanned else None, self.cfg),
+                           dedupe=False)
+        level, verdict = report.update_verdict(row, scanned[1] if scanned else None)
+        self.state.log(cand.container, "error" if level == "danger" else ("warning" if level in ("warn", "error") else "info"),
+                       tr("Vorab-Prüfung", "Pre-update check") + f" {cand.ref}: {verdict}")
+
+    def _scan_candidate(self, cand) -> None:
+        ref = parse_ref(cand.ref)
+        name = cand.container
+        self.status = tr("prüfe neues Image", "checking new image") + f": {name}"
+        log.info("Pre-update check of %s (%s) ...", cand.ref, cand.digest[:19])
+        self.state.start_update_scan(cand.digest, cand.ref)
+        workdir = os.path.join(self.cfg.tmp_dir, "update-" + cand.digest.split(":", 1)[-1][:16])
+        size = 0
+        try:
+            if ref is None or self.registry is None:
+                raise RegistryError(tr("ungültige Image-Referenz", "invalid image reference"))
+            image = self.registry.resolve(ref, cand.digest, self.docker.arch())
+            size = image.size
+            free = shutil.disk_usage(self.cfg.tmp_dir).free
+            if free < size + 512 * 1024 * 1024:
+                raise RegistryError(tr(f"zu wenig freier Platz im Datenordner ({free >> 20} MB frei, "
+                                       f"Image {size >> 20} MB)",
+                                       f"not enough free space in the data folder ({free >> 20} MB free, "
+                                       f"image {size >> 20} MB)"))
+            self.status = tr("lade neues Image", "downloading new image") + f": {name} ({size >> 20} MB)"
+            self.registry.write_oci_layout(image, workdir)
+            self.status = tr("CVE-Scan des neuen Images", "CVE scan of new image") + f": {name}"
+            result = self.trivy.scan_layout(workdir)
+            for f in result.findings:
+                f.kev = self.kev.contains(f.vuln_id)
+            try:
+                malicious = self.osv.check(result.packages)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("OSV malicious package check failed: %s", exc)
+                malicious = []
+            self.state.save_image_scan(candidate_key(cand.digest), cand.ref, result.os, result.eosl,
+                                       result.findings + malicious)
+            parts = []
+            with self.clam.session():
+                for i, layer in enumerate(image.layers, 1):
+                    self.status = (tr("Malware-Scan des neuen Images", "Malware scan of new image")
+                                   + f": {name} (Layer {i}/{len(image.layers)})")
+                    parts.append(self.clam.scan_tar(layer_chunks(Registry.layer_path(workdir, layer))))
+            malware = merge_malware(parts)
+            self.state.finish_update_scan(cand.digest, size, malware)
+            log.info("Pre-update check of %s: malware %s, %d files", cand.ref, malware.status, malware.files)
+        except (RegistryError, TrivyError, ClamAVError, OSError) as exc:
+            log.error("Pre-update check of %s failed: %s", cand.ref, exc)
+            self.state.finish_update_scan(cand.digest, size, None, short_error(exc))
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+
 # ------------------------------------------------------------------ Zeitplan
 def next_daily_run(times: tuple[str, ...], after: datetime) -> datetime:
     candidates = []
@@ -376,6 +517,9 @@ def scheduler(engine: Engine, cfg: Config, state: State, stop: threading.Event) 
     if state.meta_get("initialized") and (last_daily is None or last_daily > 26 * 3600):
         log.info("Last daily scan is too long ago – catching up")
         engine.submit(Job("daily"))
+    last_check = age_seconds(state.meta_get("last_update_check"))
+    if cfg.update_check and (last_check is None or last_check > UPDATE_CHECK_INTERVAL):
+        engine.submit(Job("update_check"))
     engine.next_daily = next_daily_run(cfg.vuln_scan_times, datetime.now())
     next_reconcile = time.monotonic() + cfg.reconcile_minutes * 60
     while not stop.wait(15):

@@ -108,6 +108,10 @@ services:
       KEV_ENABLED: ${KEV_ENABLED:-true}
       OSV_MALWARE_CHECK: ${OSV_MALWARE_CHECK:-true}
 
+      UPDATE_CHECK: ${UPDATE_CHECK:-true}
+      UPDATE_AUTO_SCAN: ${UPDATE_AUTO_SCAN:-false}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+
       # Initial values for the very first start only – after that, the dashboard settings apply
       PUSHOVER_TOKEN: ${PUSHOVER_TOKEN:-}
       PUSHOVER_USER: ${PUSHOVER_USER:-}

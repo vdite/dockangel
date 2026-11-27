@@ -19,8 +19,10 @@ from .engine import Engine, Job
 from .i18n import language, tr
 from .mcp import MCPServer
 from .notify import CHANNELS, SECRETS, SECURITY_MODES, Notifier, label
+from .report import update_title, update_verdict
 from .state import State
-from .util import fmt_bytes, fmt_int, fmt_local, fmt_short, group_label, short_id
+from .updates import candidate_key, compare
+from .util import age_seconds, fmt_bytes, fmt_int, fmt_local, fmt_short, group_label, short_id
 
 log = logging.getLogger(__name__)
 
@@ -28,12 +30,15 @@ SEV_CLASS = {"CRITICAL": "crit", "HIGH": "high", "MEDIUM": "med", "LOW": "low", 
 SEV_SHORT = (("CRITICAL", "C"), ("HIGH", "H"), ("MEDIUM", "M"), ("LOW", "L"))
 SETTINGS_PATHS = ("/settings", "/einstellungen")  # /einstellungen: alte Links bis 0.1.3
 NOTE_MAX = 200
+STALE_SCAN_SECONDS = 6 * 3600
+VERDICT_BADGE = {"danger": "b-bad", "warn": "b-warn", "ok": "b-ok", "error": "b-warn"}
 
 
 def reason_label(reason: str) -> str:
     return {
         "initial": tr("Erstscan", "initial scan"), "new": tr("neuer Container", "new container"),
         "updated": tr("Update", "update"), "daily": tr("Routine", "routine"), "manual": tr("manuell", "manual"),
+        "precheck": tr("vorab geprüft", "checked before update"),
     }.get(reason, reason)
 
 
@@ -115,6 +120,9 @@ background:var(--accent);color:#fff}button.sec{background:transparent;color:var(
 dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0;padding:14px}
 dt{color:var(--muted)}dd{margin:0}
 .lvl-error{color:var(--crit)}.lvl-warning{color:var(--high)}
+.b-upd{background:var(--bg);color:var(--accent)}
+.upd{padding:12px 14px;border-top:1px solid var(--line)}.upd:first-of-type{border-top:0}.upd p{margin:4px 0}
+.upd form.inline{padding:6px 0 0}
 """
 
 
@@ -211,6 +219,7 @@ class Dashboard:
 
     def status_json(self) -> dict:
         accepted = self.state.risk_accepted_map()
+        updates = self._updates_by_container()
         out = []
         for c, scan, counts, mal in self._rows():
             acc = accepted.get(c["name"])
@@ -224,15 +233,34 @@ class Dashboard:
                     "status": mal["status"], "scanned_at": mal["finished_at"], "files": mal["files"],
                     "hits": [h.__dict__ for h in self.state.malware_hits(mal)],
                 },
+                "updates": [{"kind": u.kind, "version": u.version, "ref": u.ref, "major": u.major}
+                            for u in updates.get(c["name"], [])],
             })
         return {"status": self.engine.status, "language": language(), "last_daily": self.state.meta_get("last_daily"),
                 "next_daily": self.engine.next_daily.isoformat() if self.engine.next_daily else None,
                 "containers": out}
 
     # ---------------------------------------------------------- Seiten
+    def _updates_by_container(self) -> dict[str, list]:
+        out: dict[str, list] = {}
+        for u in self.state.updates():
+            out.setdefault(u.container, []).append(u)
+        return out
+
+    def _update_badge(self, candidates) -> str:
+        if not candidates:
+            return ""
+        cand = candidates[0]
+        text = cand.version or tr("neues Image", "new image")
+        scan = self.state.update_scan(cand.digest) if cand.digest else None
+        cls = "b-bad" if scan is not None and update_verdict(scan, None)[0] == "danger" else "b-upd"
+        title = "; ".join(update_title(c) for c in candidates)
+        return f' <span class="badge {cls}" title="{e(title)}">⬆ {e(text)}</span>'
+
     def overview(self) -> bytes:
         rows = self._rows()
         accepted = self.state.risk_accepted_map()
+        updates = self._updates_by_container()
         tot = {"CRITICAL": 0, "HIGH": 0, "kev": 0, "malicious": 0}
         infected = unscanned = 0
         for c, _, counts, mal in rows:
@@ -288,7 +316,8 @@ class Dashboard:
             table.append(
                 f'<tr{" class=acc" if acc else ""}><td><a href="/c/{quote(c["name"])}">{e(c["name"])}</a>'
                 f'{_accepted_badge(acc) if acc else ""}</td>'
-                f'<td><code>{e(c["image_ref"])}</code><br><span class="muted mono">{e(short_id(c["image_id"]))}</span>{eol}</td>'
+                f'<td><code>{e(c["image_ref"])}</code><br><span class="muted mono">{e(short_id(c["image_id"]))}</span>{eol}'
+                f'{self._update_badge(updates.get(c["name"]))}</td>'
                 f'<td class="num">{_pills(counts)}</td>'
                 f'<td class="num">{counts["fixable"] if counts else "–"}</td>'
                 f'<td>{_malware_badge(mal)}</td><td class="num">{scan_txt}</td>'
@@ -391,8 +420,31 @@ class Dashboard:
 <button class="sec" type="submit" name="action" value="test">{e(tr("Speichern & Testnachricht senden", "Save & send test message"))}</button></div>
 </form>
 <div class="card"><h2>{e(tr("Was gemeldet wird", "What gets reported"))}</h2><div class="hint" style="padding-top:14px">{rules}</div></div>
+{self._updates_settings_card()}
 {self._mcp_card()}""")
         return _page(tr("Einstellungen", "Settings") + " – DockAngel", "".join(out), self._status_line())
+
+    def _updates_settings_card(self) -> str:
+        if not self.cfg.update_check:
+            body = tr("Aus. Mit <code>UPDATE_CHECK=true</code> prüft DockAngel täglich, ob es neue Images gibt.",
+                      "Off. With <code>UPDATE_CHECK=true</code>, DockAngel checks daily for new images.")
+        else:
+            last = self.state.meta_get("last_update_check")
+            body = tr("Nach dem Tagesscan prüft DockAngel, ob es für deine Container neue Images gibt: gleiches Tag mit "
+                      "neuem Image oder eine neuere Release auf GitHub. Dabei wird nichts heruntergeladen.",
+                      "After the daily scan, DockAngel checks whether there are new images for your containers: the same "
+                      "tag with a new image or a newer release on GitHub. Nothing is downloaded.") + " "
+            body += (tr("Neue Images werden automatisch vorab geprüft (UPDATE_AUTO_SCAN=true).",
+                        "New images are checked automatically before you install them (UPDATE_AUTO_SCAN=true).")
+                     if self.cfg.update_auto_scan else
+                     tr("Neue Images prüfst du auf der Detailseite mit „Neues Image prüfen“. Automatisch geht es mit "
+                        "UPDATE_AUTO_SCAN=true.",
+                        "Check new images on the detail page with “Check new image”. Set UPDATE_AUTO_SCAN=true to do "
+                        "this automatically."))
+            if last:
+                body += " " + tr("Zuletzt geprüft", "Last checked") + f": {e(fmt_local(last))}."
+        return (f'<div class="card"><h2>{e(tr("Updates", "Updates"))}</h2>'
+                f'<div class="hint" style="padding-top:14px">{body}</div></div>')
 
     def _mcp_card(self) -> str:
         if not self.cfg.mcp_token:
@@ -477,6 +529,74 @@ class Dashboard:
             out.append(f'<tr><td class="muted">{e(tr("Noch nichts passiert.", "Nothing happened yet."))}</td></tr>')
         out.append("</table></div></div>")
         return "".join(out)
+
+    def _update_card(self, c) -> str:
+        name = c["name"]
+        title = f'<div class="card"><h2>{e(tr("Update", "Update"))}</h2>'
+        if not self.cfg.update_check:
+            return title + f'<div class="hint" style="padding-top:14px">{e(tr("Die Update-Prüfung ist ausgeschaltet (UPDATE_CHECK=false).", "The update check is turned off (UPDATE_CHECK=false)."))}</div></div>'
+        candidates = self.state.updates(name)
+        last = self.state.meta_get("last_update_check")
+        if not candidates:
+            text = tr("Kein Update gefunden.", "No update found.")
+            if last:
+                text += " " + tr("Zuletzt geprüft", "Last checked") + f": {fmt_local(last)}."
+            text += " " + tr("Lokal gebaute Images ohne Registry prüft DockAngel nicht.",
+                             "Locally built images without a registry are not checked.")
+            return title + f'<div class="hint" style="padding-top:14px">{e(text)}</div></div>'
+        out = [title]
+        for cand in candidates:
+            scan = self.state.update_scan(cand.digest) if cand.digest else None
+            running = scan is not None and scan["status"] == "running"
+            stale = running and (age_seconds(scan["started_at"]) or 0) > STALE_SCAN_SECONDS
+            cmp = (compare(self.state, c["image_id"], candidate_key(cand.digest))
+                   if scan is not None and scan["status"] == "done" else None)
+            head = f"<b>{e(update_title(cand))}</b>"
+            if cand.ref:
+                head += f' <code>{e(cand.ref)}</code>'
+            if cand.release_url.startswith("https://"):
+                head += f' · <a href="{e(cand.release_url)}" rel="noreferrer noopener" target="_blank">Release Notes</a>'
+            parts = [f"<p>{head}</p>"]
+            if not cand.scannable:
+                parts.append(f'<p class="muted">{e(tr("Für diese Version gibt es noch kein Image in der Registry.", "There is no image for this version in the registry yet."))}</p>')
+            elif running and not stale:
+                parts.append(f'<p class="muted">{e(tr("Prüfung läuft ... Die Seite zeigt das Ergebnis, sobald sie fertig ist.", "Check running ... This page shows the result once it is done."))}</p>')
+            else:
+                if scan is not None and not stale:
+                    level, verdict = update_verdict(scan, cmp)
+                    parts.append(f'<p><span class="badge {VERDICT_BADGE.get(level, "b-none")}">{e(verdict)}</span></p>')
+                    details = tr("Geprüft", "Checked") + f" {fmt_local(scan['finished_at'])}"
+                    if scan["size"]:
+                        details += f" · {fmt_bytes(scan['size'])}"
+                    if scan["malware_files"]:
+                        details += f" · {fmt_int(scan['malware_files'])} " + tr("Dateien", "files")
+                    parts.append(f'<p class="muted">{e(details)}</p>')
+                    if cmp is not None:
+                        parts.append(f"<p>{_pills(cmp.counts_new)}</p>")
+                    label_btn = tr("Erneut prüfen", "Check again")
+                else:
+                    parts.append(f'<p class="muted">{e(tr("Noch nicht geprüft. DockAngel lädt das neue Image dafür einmal herunter, prüft es mit Trivy und ClamAV und löscht es danach wieder. In Docker landet nichts.", "Not checked yet. DockAngel downloads the new image once, checks it with Trivy and ClamAV and deletes it afterwards. Nothing ends up in Docker."))}</p>')
+                    label_btn = tr("Neues Image prüfen", "Check new image")
+                parts.append(f'<form class="inline" method="post" action="/c/{quote(name)}/update-scan">'
+                             f'<input type="hidden" name="csrf" value="{e(self.csrf)}">'
+                             f'<input type="hidden" name="digest" value="{e(cand.digest)}">'
+                             f'<button class="sec" type="submit">{e(label_btn)}</button></form>')
+            out.append('<div class="upd">' + "".join(parts) + "</div>")
+        out.append("</div>")
+        return "".join(out)
+
+    def request_update_scan(self, name: str, form: dict[str, list[str]]) -> bool:
+        digest = (form.get("digest") or [""])[0]
+        cand = self.state.update_candidate(name, digest)  # nur Kandidaten, die DockAngel selbst gefunden hat
+        if cand is None:
+            return False
+        scan = self.state.update_scan(digest)
+        if scan is not None and scan["status"] == "running" and (age_seconds(scan["started_at"]) or 0) < STALE_SCAN_SECONDS:
+            return True
+        self.state.start_update_scan(digest, cand.ref)
+        self.engine.submit(Job("update_scan", targets=(name,), digest=digest, reason="dashboard"))
+        self.state.log(name, "info", tr("Vorab-Prüfung angestoßen", "Pre-update check started") + f": {cand.ref}")
+        return True
 
     def _risk_card(self, name: str) -> str:
         acc = self.state.risk_accepted(name)
@@ -610,7 +730,7 @@ class Dashboard:
                  + ("".join(frows) or f'<tr><td colspan="7" class="muted">{e(tr("Keine Einträge.", "No entries."))}</td></tr>')
                  + "</table></div></div>")
         activity = self._activity(self.state.activity(30, container=name))
-        return _page(f"{name} – DockAngel", info + self._risk_card(name) + malware + vulns + activity,
+        return _page(f"{name} – DockAngel", info + self._update_card(c) + self._risk_card(name) + malware + vulns + activity,
                      self._status_line())
 
 
@@ -712,6 +832,8 @@ def make_handler(app: Dashboard, cfg: Config):
                 return self._post_settings()
             if url.path.startswith("/c/") and url.path.endswith("/risk"):
                 return self._post_risk(unquote(url.path[3:-len("/risk")]))
+            if url.path.startswith("/c/") and url.path.endswith("/update-scan"):
+                return self._post_update_scan(unquote(url.path[3:-len("/update-scan")]))
             if url.path != "/api/scan":
                 return self._send(404, text("Nicht gefunden", "Not found"), "text/plain; charset=utf-8")
             # Nur JSON annehmen: Browser schicken das cross-origin nicht ohne CORS-Preflight (CSRF-Schutz)
@@ -799,6 +921,14 @@ def make_handler(app: Dashboard, cfg: Config):
                     else:
                         notices.append(("ok", f"{e(label(channel))}: {e(tr('Testnachricht gesendet.', 'test message sent.'))}"))
             return self._send(200, app.settings_page(notices=notices))
+
+        def _post_update_scan(self, name: str):
+            form = self._read_form()
+            if form is None:
+                return None
+            if not app.request_update_scan(name, form):
+                return self._send(404, text("Nicht gefunden", "Not found"), "text/plain; charset=utf-8")
+            return self._redirect(f"/c/{quote(name)}")
 
         def _post_risk(self, name: str):
             form = self._read_form()

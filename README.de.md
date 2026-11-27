@@ -13,6 +13,7 @@ Selbst gehosteter Sicherheits-Wächter für deine Docker-Apps, angelehnt an Tool
 - **Vorher/Nachher bei Updates:** „durch das Update: +3 neu, −9 behoben“.
 - **Benachrichtigungen per Pushover und/oder E-Mail (SMTP)**, eingerichtet direkt im Dashboard, mit Testnachricht. Malware-Funde gehen bei Pushover mit hoher Priorität raus.
 - **Dashboard** mit Übersicht pro Compose-Projekt, Detailseite je Container, Filtern (ab High, nur mit Fix, KEV) und Einstellungsseite.
+- **Updates vorab prüfen:** DockAngel bemerkt neue Images (gleiches Tag mit neuem Image oder neuere GitHub-Release) und prüft sie auf Knopfdruck mit Trivy und ClamAV, bevor du aktualisierst.
 - **Risiko pro Container akzeptieren:** Für Altlasten, die sich nicht ohne Bruch aktualisieren lassen, meldet DockAngel dann nur noch Malware und neu aktiv ausgenutzte Lücken und lässt sie aus den Summen heraus.
 - **KI-Assistent (MCP):** Claude Code & Co. können die Ergebnisse direkt abfragen und mit dir bewerten.
 
@@ -134,7 +135,8 @@ So sieht eine Auswertung in Claude Code aus, mit den Daten, die es per MCP vom S
 | `list_findings` | Funde eines Containers, filterbar (Schweregrad, nur mit Fix, KEV, Art) |
 | `find_vulnerability` | Welche Container von einer CVE oder einem Paket betroffen sind |
 | `get_activity` | Aktivitätsprotokoll |
-| `trigger_scan` | Scan anstoßen (einziges Werkzeug, das etwas auslöst) |
+| `scan_update` | Neues Image vor dem Update prüfen (Download, Trivy, ClamAV) |
+| `trigger_scan` | Scan anstoßen |
 
 Das Token gibt nur Lesezugriff auf die Scan-Ergebnisse. Pushover- und SMTP-Zugangsdaten gibt der Endpunkt nie heraus. Der Endpunkt nimmt nur Anfragen mit Token und JSON an. Browser-Anfragen von fremden Seiten lehnt er ab.
 
@@ -154,6 +156,17 @@ Paketnamen, Dateipfade und Titel stammen aus den gescannten Images. Ein manipuli
 **„Relevant“** heißt: Schweregrad ≥ `NOTIFY_MIN_SEVERITY` (Standard HIGH), oder aktiv ausgenutzt (KEV), oder ein bekanntes Schadpaket. Gemeldet wird ein Fund genau dann, wenn er neu relevant wird. Das kann ein neues Image sein, eine neu veröffentlichte CVE, eine Hochstufung oder eine Aufnahme in den KEV-Katalog.
 
 Mehrere Updates kurz hintereinander (z. B. Watchtower um 4 Uhr) werden zu einer Meldung gebündelt (`DEBOUNCE_SECONDS`).
+
+## Updates vorab prüfen
+
+Nach dem Tagesscan sucht DockAngel nach neuen Images, ohne etwas herunterzuladen:
+
+- **Gleiches Tag, neues Image:** Das Tag (z. B. `latest` oder `16-alpine`) zeigt in der Registry auf ein anderes Image.
+- **Neuere Version:** Das Label `org.opencontainers.image.source` im Image nennt das GitHub-Repository. Gibt es dort eine neuere Release und das passende Image in der Registry, bietet DockAngel es an. Eine neue Hauptversion wird markiert, zusätzlich gibt es die neueste Version deiner aktuellen Hauptversion.
+
+Die Übersicht zeigt dann ⬆ mit der Version, und pro neuer Version kommt eine Meldung. Auf der Detailseite des Containers lädt **Neues Image prüfen** das Image einmal in einen temporären Ordner, prüft jeden Layer gegen seine Prüfsumme, scannt es mit Trivy und ClamAV und löscht es wieder. In Docker landet nichts, der Socket-Proxy bleibt rein lesend. Das Ergebnis vergleicht das neue Image mit dem laufenden: Malware, behobene und neue Lücken sowie neu aktiv ausgenutzte.
+
+Spielst du das Update danach ein, erkennt DockAngel das geprüfte Image am Digest und übernimmt das Malware-Ergebnis, statt neu zu scannen. Mit `UPDATE_AUTO_SCAN=true` werden neue Images automatisch geprüft. Lokal gebaute Images ohne Registry fragt DockAngel nie ab, private Image-Namen verlassen deinen Server also nicht.
 
 ## Risiko akzeptieren (Altlasten)
 
@@ -213,6 +226,9 @@ Alle Optionen mit Erklärung stehen in [`.env.example`](.env.example). Die wicht
 | `CLAMAV_IGNORE_SIGNATURES` / `CLAMAV_IGNORE_PATHS` | – | Fehlalarme ausblenden (`*` erlaubt) |
 | `TRIVY_SCANNERS` | `vuln` | `vuln,secret` findet zusätzlich eingebaute Schlüssel |
 | `OSV_MALWARE_CHECK` | `true` | Schadpaket-Abgleich (sendet Paketnamen an api.osv.dev) |
+| `UPDATE_CHECK` | `true` | tägliche Suche nach neuen Images (Registry und GitHub-Releases) |
+| `UPDATE_AUTO_SCAN` | `false` | neue Images automatisch statt auf Knopfdruck prüfen |
+| `GITHUB_TOKEN` | – | optional, für mehr als 60 GitHub-Abfragen pro Stunde |
 
 ¹ Ohne `LANGUAGE` starten neue Installationen auf Englisch; Installationen von vor 0.1.4 bleiben auf Deutsch.
 
@@ -235,10 +251,11 @@ Gemessen auf einem Apple-M-Rechner (Docker Desktop, ClamAV 1.4.6, Trivy 0.76.2):
   - `cisa.gov` (Fallback `raw.githubusercontent.com`) für den KEV-Katalog
   - `api.osv.dev` für den Schadpaket-Abgleich. Gesendet werden nur Paketname, Version und Ökosystem, keine Container- oder Hostnamen. Abschaltbar mit `OSV_MALWARE_CHECK=false`.
   - `api.pushover.net` bzw. dein SMTP-Server für die Benachrichtigungen
+  - die Registries deiner Images (z. B. `ghcr.io`, Docker Hub) und `api.github.com` für die Update-Prüfung. GitHub erhält nur Repository-Namen aus den Image-Labels. Abschaltbar mit `UPDATE_CHECK=false`.
 
 ## Grenzen (ehrlich)
 
-- **Gescannt wird nach dem Update, nicht davor.** Wenn Watchtower ein Image zieht und sofort startet, läuft der Container schon, bevor DockAngel fertig ist. Mit `MALWARE_ACTION=stop` wird er bei einem Fund wenigstens direkt gestoppt.
+- **Ohne Vorab-Prüfung wird nach dem Update gescannt.** Wenn Watchtower ein Image zieht und sofort startet, läuft der Container schon, bevor DockAngel fertig ist. Mit **Neues Image prüfen** oder `UPDATE_AUTO_SCAN=true` prüfst du vorher. Mit `MALWARE_ACTION=stop` wird er bei einem Fund wenigstens direkt gestoppt.
 - **ClamAV erkennt bekannte Malware** (Cryptominer, Webshells, bekannte Backdoors). Neue, gezielte Supply-Chain-Angriffe erkennt es meist nicht. Dafür ist der OSV-Abgleich da, aber der kennt auch nur bereits gemeldete Pakete.
 - **Volumes und Bind-Mounts werden nicht gescannt**, nur das Container-Dateisystem (Image + Änderungen zur Laufzeit).
 - Viele CVEs in Images kannst du nicht selbst beheben, sondern nur durch ein Update des Images. „Fix verfügbar“ heißt: Der Hersteller des Images könnte updaten. Debian-basierte Images haben außerdem viele Lücken mit Status „affected“, für die Debian keinen Fix plant.

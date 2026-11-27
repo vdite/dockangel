@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -208,3 +209,112 @@ def build(kind: str, reports: list[ContainerReport], cfg: Config) -> Message | N
         body = body[:MAX_BODY].rsplit("\n", 1)[0] + "\n… " + tr("(gekürzt – Details im Dashboard)",
                                                                  "(truncated – details in the dashboard)")
     return Message(title=title, body=body, level=level)
+
+
+# ------------------------------------------------------------------ Updates
+def update_title(cand) -> str:
+    """Kurzbeschreibung eines Update-Kandidaten, z. B. '2.0.2 → 2.5.12 (neue Hauptversion)'."""
+    if cand.kind == "digest":
+        text = tr("neues Image", "new image") + (f" {cand.version}" if cand.version else "")
+    else:
+        text = f"{cand.current_version or '?'} → {cand.version}"
+    if cand.major:
+        text += tr(" (neue Hauptversion)", " (new major version)")
+    if cand.kind == "release":
+        text += tr(" – Image noch nicht in der Registry", " – image not yet in the registry")
+    return text
+
+
+def update_verdict(row, comparison) -> tuple[str, str]:
+    """(danger|warn|ok|error, Text) für eine fertige Vorab-Prüfung."""
+    if row is None or row["status"] == "running":
+        return "none", ""
+    if row["status"] == "error":
+        return "error", tr("Prüfung fehlgeschlagen", "Check failed") + f": {row['error'] or '?'}"
+    hits = json.loads(row["malware_hits"] or "[]")
+    active = [h for h in hits if not h.get("ignored")]
+    if active:
+        return "danger", tr(f"ClamAV: {len(active)} Fund(e) im neuen Image – nicht einspielen!",
+                            f"ClamAV: {len(active)} finding(s) in the new image – do not install!")
+    if comparison is not None and comparison.new_malicious:
+        return "danger", tr("Bekanntes Schadpaket im neuen Image – nicht einspielen!",
+                            "Known malicious package in the new image – do not install!")
+    malware = (tr("ClamAV sauber", "ClamAV clean") if row["malware_status"] == "clean"
+               else tr("Malware-Scan unvollständig", "malware scan incomplete") + f" ({row['malware_error'] or '?'})")
+    if comparison is None:
+        return ("ok" if row["malware_status"] == "clean" else "warn"), malware
+    text = malware + " · " + tr(f"Lücken: {len(comparison.removed)} behoben, {len(comparison.added)} neu",
+                                f"vulnerabilities: {len(comparison.removed)} fixed, {len(comparison.added)} new")
+    if comparison.new_kev:
+        return "warn", text + " · " + tr("neu aktiv ausgenutzt", "newly actively exploited") + ": " + ", ".join(
+            comparison.new_kev[:5])
+    return ("ok" if row["malware_status"] == "clean" else "warn"), text
+
+
+VERDICT_ICON = {"danger": "🚨", "warn": "⚠️", "ok": "✅", "error": "⚠️"}
+
+
+def _update_section(cand, scan, cfg: Config) -> list[str]:
+    lines = [f"**{_md(cand.container)}** · {_md(update_title(cand))}"]
+    if cand.ref:
+        lines.append(_code(cand.ref))
+    if scan is not None:
+        level, text = update_verdict(*scan)
+        lines.append(f"{VERDICT_ICON.get(level, '')} {_md(text)}")
+    links = []
+    if cand.release_url:
+        links.append(f"[Release Notes]({cand.release_url})")
+    if cfg.dashboard_url:
+        links.append("[" + tr("Im Dashboard prüfen", "Check in the dashboard") + f"]({cfg.dashboard_url}/c/{quote(cand.container)})")
+    if links:
+        lines.append(" · ".join(links))
+    return lines
+
+
+def build_updates(candidates: list, scans: dict, cfg: Config) -> Message | None:
+    if not candidates:
+        return None
+    names = sorted({c.container for c in candidates})
+    if len(candidates) == 1:
+        c = candidates[0]
+        title = "🔄 " + tr("Update verfügbar", "Update available") + f": {c.container}" + (f" {c.version}" if c.version else "")
+    else:
+        title = "🔄 " + tr(f"{len(candidates)} Updates verfügbar", f"{len(candidates)} updates available") + (
+            f": {', '.join(names[:3])}{' …' if len(names) > 3 else ''}")
+    lines: list[str] = []
+    levels = []
+    for cand in candidates:
+        if lines:
+            lines.append("")
+        scan = scans.get((cand.container, cand.digest))
+        if scan is not None:
+            levels.append(update_verdict(*scan)[0])
+        lines += _update_section(cand, scan, cfg)
+    if not scans:
+        lines += ["", tr("Ob ein neues Image sauber ist, prüfst du im Dashboard mit „Neues Image prüfen“.",
+                         "Use “Check new image” in the dashboard to check whether a new image is clean.")]
+    level = "failure" if "danger" in levels else ("warning" if "warn" in levels else "info")
+    body = "\n".join(lines)
+    if len(body) > MAX_BODY:
+        body = body[:MAX_BODY].rsplit("\n", 1)[0] + "\n… " + tr("(gekürzt – Details im Dashboard)",
+                                                                 "(truncated – details in the dashboard)")
+    return Message(title=title, body=body, level=level)
+
+
+def build_update_scan(cand, row, comparison, cfg: Config) -> Message:
+    level, _ = update_verdict(row, comparison)
+    if level == "danger":
+        title = "🚨 " + tr(f"Neues Image von {cand.container}: nicht einspielen", f"New image of {cand.container}: do not install")
+    elif level == "error":
+        title = "⚠️ " + tr(f"Vorab-Prüfung fehlgeschlagen: {cand.container}", f"Pre-update check failed: {cand.container}")
+    elif level == "warn":
+        title = "⚠️ " + tr(f"Neues Image von {cand.container} geprüft: bitte ansehen",
+                           f"New image of {cand.container} checked: please review")
+    else:
+        title = "✅ " + tr(f"Neues Image von {cand.container} geprüft: unbedenklich",
+                           f"New image of {cand.container} checked: looks fine")
+    lines = _update_section(cand, (row, comparison), cfg)
+    if comparison is not None:
+        lines.append(counts_line(comparison.counts_new))
+    return Message(title=title, body="\n".join(lines),
+                   level={"danger": "failure", "warn": "warning", "error": "warning"}.get(level, "success"))

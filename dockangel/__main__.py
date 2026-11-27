@@ -67,8 +67,10 @@ def cmd_run() -> int:
     from .engine import Engine, Job, scheduler
     from .intel import KEV, OSVMalware
     from .notify import Notifier
+    from .registry import Registry
     from .state import State
     from .trivy import Trivy
+    from .updates import GitHub, UpdateChecker
     from .web import serve
 
     # Datenbank enthält die Zugangsdaten für Pushover/SMTP -> nur für den Dienst lesbar
@@ -89,9 +91,12 @@ def cmd_run() -> int:
     clam = ClamAV(cfg)
     clam.write_configs()
     notifier = Notifier(state, cfg.dashboard_url)
+    docker_api = DockerAPI(cfg.docker_host)
+    registry = Registry()
     engine = Engine(
-        cfg, state, DockerAPI(cfg.docker_host), trivy, clam,
+        cfg, state, docker_api, trivy, clam,
         KEV(cfg.kev_cache, cfg.kev_enabled), OSVMalware(cfg.osv_malware_check), notifier,
+        checker=UpdateChecker(docker_api, registry, GitHub(state, cfg.github_token)), registry=registry,
     )
     from .i18n import language
     log.info("DockAngel %s starting (%s, daily CVE scan at %s, malware scan on updates: %s, language: %s)",

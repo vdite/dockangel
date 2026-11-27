@@ -132,7 +132,7 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(newer["protocolVersion"], "2025-11-25")
         tools = {t["name"] for t in self.rpc("tools/list")["result"]["tools"]}
         self.assertEqual(tools, {"get_overview", "get_container", "list_findings", "find_vulnerability",
-                                 "get_activity", "trigger_scan"})
+                                 "get_activity", "scan_update", "trigger_scan"})
         self.assertEqual(self.rpc("ping")["result"], {})
         self.assertEqual(self.rpc("nope")["error"]["code"], -32601)
 

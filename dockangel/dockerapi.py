@@ -67,6 +67,13 @@ class DockerAPI:
         """Dateisystem eines Containers als unkomprimierter Tar-Stream (wie `docker export`)."""
         return self.api.export(container_id, chunk_size=1 << 20)
 
+    def inspect_image(self, image_id: str) -> dict:
+        return self.api.inspect_image(image_id)
+
+    def arch(self) -> str:
+        """Architektur des Docker-Hosts im Registry-Format (amd64, arm64, ...)."""
+        return self.api.version().get("Arch") or "amd64"
+
     def stop(self, container_id: str) -> None:
         self.api.stop(container_id, timeout=15)
 

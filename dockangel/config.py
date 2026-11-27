@@ -108,6 +108,9 @@ class Config:
     dashboard_password: str
     dashboard_url: str
     mcp_token: str
+    update_check: bool
+    update_auto_scan: bool
+    github_token: str
     language: str  # "" = automatisch (siehe i18n.resolve)
 
     log_level: str
@@ -201,6 +204,9 @@ class Config:
             dashboard_password=password,
             dashboard_url=_str("DASHBOARD_URL").rstrip("/"),
             mcp_token=mcp_token,
+            update_check=_bool("UPDATE_CHECK", True),
+            update_auto_scan=_bool("UPDATE_AUTO_SCAN", False),
+            github_token=_str("GITHUB_TOKEN"),
             language=language,
             log_level=_str("LOG_LEVEL", "INFO").upper(),
         )
