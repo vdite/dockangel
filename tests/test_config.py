@@ -10,7 +10,7 @@ from dockangel.config import Config, ConfigError  # noqa: E402
 
 class PlaceholderPasswordTests(unittest.TestCase):
     def test_placeholder_from_templates_is_rejected(self):
-        for value in ("BITTE-AENDERN", "change-me", "CHANGEME"):
+        for value in ("BITTE-AENDERN", "change-me", "CHANGEME", "[HIER-DASHBOARD-PASSWORT-EINTRAGEN]"):
             with mock.patch.dict(os.environ, {"DASHBOARD_PASSWORD": value}):
                 with self.assertRaisesRegex(ConfigError, "placeholder"):
                     Config.from_env()
@@ -19,6 +19,11 @@ class PlaceholderPasswordTests(unittest.TestCase):
         for value in ("ein-echtes-passwort", ""):
             with mock.patch.dict(os.environ, {"DASHBOARD_PASSWORD": value}):
                 self.assertEqual(Config.from_env().dashboard_password, value)
+
+    def test_generator_placeholder_token_is_rejected(self):
+        with mock.patch.dict(os.environ, {"MCP_TOKEN": "[HIER-MCP-TOKEN-EINTRAGEN]"}):
+            with self.assertRaisesRegex(ConfigError, "placeholder"):
+                Config.from_env()
 
 
 if __name__ == "__main__":

@@ -15,6 +15,8 @@ SEV_RANK = {s: i for i, s in enumerate(SEVERITIES)}
 _TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 # Platzhalter aus den Beispiel-Dateien: damit darf DockAngel nicht starten
 PLACEHOLDER_PASSWORDS = ("bitte-aendern", "bitte-ändern", "change-me", "changeme")
+# Platzhalter aus YAML-Generatoren, z. B. [HIER-DASHBOARD-PASSWORT-EINTRAGEN]
+_BRACKET_PLACEHOLDER = re.compile(r"^\[.*\]$")
 
 
 class ConfigError(ValueError):
@@ -143,10 +145,12 @@ class Config:
             raise ConfigError(f"NOTIFY_MIN_SEVERITY must be one of {', '.join(SEVERITIES)}")
 
         password = _str("DASHBOARD_PASSWORD")
-        if password.lower() in PLACEHOLDER_PASSWORDS:
+        if password.lower() in PLACEHOLDER_PASSWORDS or _BRACKET_PLACEHOLDER.match(password):
             raise ConfigError("DASHBOARD_PASSWORD is still the placeholder – please set your own password")
 
         mcp_token = _str("MCP_TOKEN")
+        if _BRACKET_PLACEHOLDER.match(mcp_token):
+            raise ConfigError("MCP_TOKEN is still a placeholder – set your own token or leave it empty")
         if mcp_token and len(mcp_token) < 24:
             raise ConfigError("MCP_TOKEN must be at least 24 characters long (e.g. openssl rand -hex 32)")
 
