@@ -1,0 +1,37 @@
+# Geheimnisse / lokale Konfiguration
+.env
+.env.*
+!.env.example
+*.local.yml
+
+# Lokale Test- und Release-Dateien (Testserver-Adresse, Passwort, MCP-Token, Image-Archive)
+deploy/
+dist/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Laufzeitdaten
+data/
+
+# Betriebssystem
+.DS_Store
+
+# Interne Notizen, Entwürfe, Blog-Material, Agenten-Dateien – nie veröffentlichen
+blogbeitrag_tmp/
+agents_chat.md
+AGENTS.md
+CLAUDE.md
+.claude/
+.codex/
+.agents/
+resumes.txt
+resumes.md
+*.notes.md
+notes/
+plans/
+drafts/

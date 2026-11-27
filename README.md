@@ -1,0 +1,236 @@
+<img src="assets/icon.png" alt="" width="96" align="right">
+
+# DockAngel
+
+Selbst gehosteter Sicherheits-Wächter für deine Docker-Apps, angelehnt an Tools wie aikido.dev:
+
+- **Schwachstellen (CVEs):** Scannt täglich alle Images deiner laufenden Container mit [Trivy](https://github.com/aquasecurity/trivy) und meldet nur, was **neu** relevant geworden ist (kein tägliches Wiederholen alter Funde).
+- **Malware bei Updates:** Sobald ein Container ein neues Image bekommt (Watchtower, `docker compose pull && up -d`, neue App), wird sein komplettes Dateisystem mit **ClamAV** gescannt.
+- **Bekannte Schadpakete:** Installierte npm-/PyPI-/RubyGems-/crates-/NuGet-Pakete werden mit der [OSV](https://osv.dev)-Datenbank bekannter Schadpakete (`MAL-…`) abgeglichen. Das deckt Supply-Chain-Angriffe ab, die ClamAV meist nicht erkennt.
+- **Priorisierung:** Lücken, die laut [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) aktiv ausgenutzt werden, werden hervorgehoben und immer gemeldet. Images mit Basis-OS ohne Sicherheitsupdates (End of Life) werden markiert.
+- **Vorher/Nachher bei Updates:** „durch das Update: +3 neu, −9 behoben“.
+- **Benachrichtigungen per Pushover und/oder E-Mail (SMTP)**, eingerichtet direkt im Dashboard, mit Testnachricht. Malware-Funde gehen bei Pushover mit hoher Priorität raus.
+- **Dashboard** mit Übersicht pro Compose-Projekt, Detailseite je Container, Filtern (ab High, nur mit Fix, KEV) und Einstellungsseite.
+
+> ClamAV allein findet keine Schwachstellen, nur Malware-Signaturen. Deshalb ist für die CVEs Trivy dabei.
+
+## Aufbau
+
+```
+ Docker-Host
+ ┌──────────────────────────────────────────────────────────────────┐
+ │  /var/run/docker.sock                                            │
+ │        │ (ro)                                                    │
+ │  ┌─────▼──────────┐  eigenes Netz    ┌──────────────────────────┐│
+ │  │ socket-proxy   │◄─────────────────│ dockangel                ││
+ │  │ nur GET-Zugriff│  Liste, Events,  │  ├ Trivy  (CVE-Scan)     ││
+ │  └────────────────┘  Export, Images  │  ├ clamd  (bei Bedarf)   ││
+ │                                      │  ├ SQLite (/data)        ││
+ │                                      │  └ Dashboard :8080       ││
+ │                                      └───────────┬──────────────┘│
+ └──────────────────────────────────────────────────┼───────────────┘
+                                                    ▼
+                         Trivy-DB, ClamAV-Signaturen, KEV, OSV, Pushover/SMTP
+```
+
+Der Malware-Scan liest das Dateisystem des Containers per `docker export` als Stream und schickt jede Datei an clamd. Dabei wird nichts auf die Platte entpackt. clamd läuft nur während eines Scans (spart ~1 GB RAM im Leerlauf).
+
+## Installation
+
+Das fertige Image für amd64 und arm64 liegt unter `ghcr.io/vdite/dockangel:latest`. Es wird jeden Montag neu gebaut, damit Sicherheitsupdates der Basis-Images ankommen. Für Versionen gibt es zusätzlich Tags wie `0.1.2`.
+
+In allen Varianten gilt: **ein eigenes Dashboard-Passwort setzen.** Mit dem Platzhalter `BITTE-AENDERN` aus den Vorlagen startet DockAngel absichtlich nicht.
+
+Beim ersten Start lädt DockAngel die Trivy-Datenbank (~1,8 GB) und die ClamAV-Signaturen (~110 MB) und scannt alle laufenden Container einmal komplett. Danach kommt eine Zusammenfassung „DockAngel aktiv – N Container geprüft“. Den Fortschritt zeigen das Dashboard oben rechts und die Container-Logs von `dockangel`.
+
+### ZimaOS / CasaOS
+
+1. [`zimaos.docker-compose.yml`](zimaos.docker-compose.yml) herunterladen und `DASHBOARD_PASSWORD` ändern. Optional auch `DASHBOARD_URL` (für Links in Benachrichtigungen) und den Port `8091` anpassen.
+2. App Store → *Benutzerdefinierte App* → **Import** → Datei auswählen → installieren.
+3. `http://<zimaos>:8091` öffnen, Benutzer `admin`, dann unter **Einstellungen** Pushover und/oder E-Mail eintragen.
+
+Die Datei berücksichtigt die Eigenheiten des ZimaOS-Imports: feste Werte statt `${VARIABLEN}`, ein gemeinsames Netzwerk für alle Dienste und Containernamen als Hostnamen. Die Daten liegen in `/DATA/AppData/dockangel`. Updates zeigt ZimaOS selbst an („Image-Update verfügbar“).
+
+### Portainer
+
+1. *Stacks* → *Add stack* → Name `dockangel` → Inhalt von [`portainer-stack.yml`](portainer-stack.yml) in den Web editor.
+2. Darunter bei *Environment variables* → *Advanced mode* den Inhalt von [`portainer.env.example`](portainer.env.example) einfügen und anpassen (`NAME=Wert`-Zeilen, ohne Einrückung). Mindestens `DASHBOARD_PASSWORD` ändern. Die ausgefüllte Fassung enthält dein Passwort, sie gehört nicht ins Git.
+3. *Deploy the stack*. Dashboard: `http://<server>:8091`.
+4. Im Dashboard unter **Einstellungen** Pushover und/oder E-Mail eintragen → **Speichern & Testnachricht senden**.
+
+**Update:** *Stacks* → `dockangel` → *Update the stack* mit „Re-pull image“. Ist eine neue Einstellung dazugekommen, auch die YAML durch die aktuelle `portainer-stack.yml` ersetzen. Sonst kommt die Variable nicht im Container an, selbst wenn sie unten eingetragen ist. Die laufende Version steht oben rechts im Dashboard.
+
+### docker compose
+
+```bash
+cp .env.example .env && nano .env
+docker compose up -d            # zieht ghcr.io/vdite/dockangel:latest
+# oder selbst bauen:
+docker compose up -d --build
+```
+
+Das Dashboard ist dann nur auf dem Host selbst erreichbar (`http://127.0.0.1:8080`). Für Zugriff aus dem LAN in `.env` `DASHBOARD_BIND=0.0.0.0` und `DASHBOARD_PASSWORD` setzen.
+
+### Ohne Registry (Image-Archiv für Portainer)
+
+Wer das Image selbst bauen und per Portainer importieren möchte, muss auf die Architektur des Servers achten (Mac = arm64, die meisten NAS/Mini-PCs = amd64):
+
+```bash
+docker buildx build --platform linux/amd64 --provenance=false --sbom=false -t dockangel:test --load .
+docker save --platform linux/amd64 dockangel:test -o dockangel-amd64.tar
+```
+
+In Portainer dann *Images* → **Import** → `dockangel-amd64.tar` hochladen (nicht „Build a new image“), und in der env `DOCKANGEL_IMAGE=dockangel:test` setzen.
+
+## Benachrichtigungen
+
+Eingerichtet wird im Dashboard unter **Einstellungen**:
+
+- **Pushover:** API-Token einer eigenen Pushover-Anwendung und dein User-Key. Malware-Funde kommen mit Priorität „hoch“ (umgeht Ruhezeiten). Lange Meldungen werden auf 1.024 Zeichen gekürzt; der Link führt ins Dashboard (dafür `DASHBOARD_URL` setzen).
+- **E-Mail (SMTP):** Server, Port, Verschlüsselung (STARTTLS/SSL/keine), Benutzer, Passwort, Absender und Empfänger (kommagetrennt).
+
+Gespeicherte Passwörter und Tokens werden nie wieder angezeigt („gespeichert – leer lassen zum Behalten“). Die Seite zeigt pro Kanal, ob der letzte Versand geklappt hat. Optional lassen sich `PUSHOVER_*`/`SMTP_*` in der env vorbelegen. Das wird nur beim allerersten Start übernommen, danach gilt das Dashboard.
+
+Das Dashboard zeigt, welche Lücken deine Infrastruktur hat, und enthält die Zugangsdaten für Pushover/SMTP. Es gehört deshalb hinter ein Passwort und nie direkt ins Internet.
+
+## KI-Assistent anbinden (MCP)
+
+DockAngel hat einen eingebauten [MCP](https://modelcontextprotocol.io)-Endpunkt. Damit kann ein KI-Assistent wie Claude Code die Ergebnisse direkt abfragen und mit dir bewerten, ohne Screenshots.
+
+1. In der env ein Token setzen, mindestens 24 Zeichen: `MCP_TOKEN=$(openssl rand -hex 32)`. Ohne Token ist `/mcp` aus.
+2. In Claude Code einmalig eintragen:
+
+   ```bash
+   claude mcp add --transport http dockangel http://<server>:8091/mcp \
+     --header "Authorization: Bearer <MCP_TOKEN>"
+   ```
+
+3. Danach z. B. fragen: „Welche meiner Container haben aktiv ausgenutzte Lücken, und was davon kann ich selbst beheben?“
+
+| Werkzeug | Zweck |
+|---|---|
+| `get_overview` | Status und alle Container mit Zählern, Basis-OS, letzten Scans |
+| `get_container` | Details, Malware-Scans mit Funden, wichtigste Lücken, Aktivität |
+| `list_findings` | Funde eines Containers, filterbar (Schweregrad, nur mit Fix, KEV, Art) |
+| `find_vulnerability` | Welche Container von einer CVE oder einem Paket betroffen sind |
+| `get_activity` | Aktivitätsprotokoll |
+| `trigger_scan` | Scan anstoßen (einziges Werkzeug, das etwas auslöst) |
+
+Das Token gibt nur Lesezugriff auf die Scan-Ergebnisse. Pushover- und SMTP-Zugangsdaten gibt der Endpunkt nie heraus. Der Endpunkt nimmt nur Anfragen mit Token und JSON an. Browser-Anfragen von fremden Seiten lehnt er ab.
+
+Paketnamen, Dateipfade und Titel stammen aus den gescannten Images. Ein manipuliertes Image könnte darin Text unterbringen, der wie eine Anweisung an die KI aussieht. DockAngel weist den Assistenten darauf hin, diese Inhalte nur als Daten zu behandeln.
+
+## Was passiert wann
+
+| Auslöser | CVE-Scan (Trivy) | Malware (ClamAV) | Schadpakete (OSV) | Meldung |
+|---|---|---|---|---|
+| Erster Start | alle Images | alle Container¹ | ja | eine Zusammenfassung |
+| Container mit neuem Image / neuer Container (sofort per Docker-Event, spätestens nach `RECONCILE_MINUTES`) | ja | ja | ja | pro Update-Welle eine Meldung, auch „alles sauber“² |
+| Täglich um `VULN_SCAN_TIMES` | alle Images, mit frischer Datenbank | Container, deren letzter Scan älter als `MALWARE_RESCAN_DAYS` ist | ja | nur wenn etwas **neu** relevant ist |
+| `docker exec dockangel python -m dockangel scan [--malware] [name…]` | ja | mit `--malware` | ja | immer |
+
+¹ abschaltbar mit `MALWARE_INITIAL_SCAN=false` · ² abschaltbar mit `NOTIFY_CLEAN_UPDATES=false`
+
+**„Relevant“** heißt: Schweregrad ≥ `NOTIFY_MIN_SEVERITY` (Standard HIGH), oder aktiv ausgenutzt (KEV), oder ein bekanntes Schadpaket. Gemeldet wird ein Fund genau dann, wenn er neu relevant wird. Das kann ein neues Image sein, eine neu veröffentlichte CVE, eine Hochstufung oder eine Aufnahme in den KEV-Katalog.
+
+Mehrere Updates kurz hintereinander (z. B. Watchtower um 4 Uhr) werden zu einer Meldung gebündelt (`DEBOUNCE_SECONDS`).
+
+## Steuerung per Label
+
+```yaml
+services:
+  meine-app:
+    labels:
+      dockangel.skip: "true"       # Container komplett ignorieren
+      dockangel.malware: "false"   # nur CVE-Scan, kein ClamAV-Scan (z. B. riesige ML-Images)
+      dockangel.enable: "true"     # nur relevant mit ONLY_LABELED=true
+```
+
+## Kommandos
+
+```bash
+docker exec dockangel python -m dockangel status                  # Kurzübersicht im Terminal
+docker exec dockangel python -m dockangel scan                    # CVE-Scan aller Container jetzt
+docker exec dockangel python -m dockangel scan --malware nextcloud # inkl. ClamAV, nur ein Container
+docker exec dockangel python -m dockangel test-notify             # Testnachricht an alle aktiven Kanäle
+```
+
+JSON-API: `GET /api/status`, `POST /api/scan` (`{"targets": ["name"], "malware": true}`, Content-Type `application/json`).
+
+## Funktionstest mit EICAR
+
+[EICAR](https://www.eicar.org/download-anti-malware-testfile/) ist eine harmlose Standard-Testdatei, die jeder Virenscanner absichtlich als Fund meldet:
+
+```bash
+docker run -d --name eicar-test alpine sh -c \
+  'printf "%s" "X5O!P%@AP[4\PZX54(P^)7CC)7}\$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!\$H+H*" > /root/eicar.com; sleep infinity'
+# nach ~1 Minute: Meldung „🚨 Malware gefunden: eicar-test“
+docker rm -f eicar-test
+```
+
+## Konfiguration
+
+Alle Optionen mit Erklärung stehen in [`.env.example`](.env.example). Die wichtigsten:
+
+| Variable | Standard | Bedeutung |
+|---|---|---|
+| `NOTIFY_MIN_SEVERITY` | `HIGH` | Meldeschwelle |
+| `NOTIFY_ONLY_FIXABLE` | `false` | nur Lücken mit verfügbarem Fix melden |
+| `VULN_SCAN_TIMES` | `03:30` | Uhrzeit(en) des Tagesscans |
+| `MALWARE_ON_UPDATE` | `true` | ClamAV-Scan bei neuem Image |
+| `MALWARE_RESCAN_DAYS` | `7` | regelmäßiger Nachscan (0 = aus) |
+| `MALWARE_ACTION` | `notify` | `stop` stoppt befallene Container (Proxy: `ALLOW_STOP=1`) |
+| `CLAMAV_IGNORE_SIGNATURES` / `CLAMAV_IGNORE_PATHS` | – | Fehlalarme ausblenden (`*` erlaubt) |
+| `TRIVY_SCANNERS` | `vuln` | `vuln,secret` findet zusätzlich eingebaute Schlüssel |
+| `OSV_MALWARE_CHECK` | `true` | Schadpaket-Abgleich (sendet Paketnamen an api.osv.dev) |
+
+## Ressourcen
+
+Gemessen auf einem Apple-M-Rechner (Docker Desktop, ClamAV 1.4.6, Trivy 0.76.2):
+
+- **RAM:** im Leerlauf ~200 MB, während eines Malware-Scans bis ~1,2 GB (clamd mit geladenen Signaturen). Plane mindestens 2 GB frei ein.
+- **Platte (Volume `dockangel-data`):** ~2 GB: Trivy-Datenbank ~1,8 GB, ClamAV-Signaturen ~110 MB. Bei Java-Apps lädt Trivy zusätzlich seine Java-Datenbank. Während eines CVE-Scans liegt kurz ein Image-Export in `/data/tmp`.
+- **Dauer:** Signaturen laden ~6 s (auf einem Raspberry Pi eher 1–2 min). Malware-Scan ~11 MB/s mit 2 Threads, z. B. 200 MB / 6.000 Dateien in 18 s. Mit `CLAMAV_THREADS` geht es schneller, wenn genug CPU-Kerne frei sind. CVE-Scan: wenige Sekunden pro Image, sobald die Datenbank geladen ist.
+
+## Sicherheit und Datenschutz
+
+- DockAngel bekommt **keinen** direkten Zugriff auf den Docker-Socket. Der Socket-Proxy erlaubt nur lesende Aufrufe (Container/Images auflisten, Events, `export`). Er hängt in einem internen Netz, das nur DockAngel erreicht.
+- Der Container läuft als Nicht-Root-Benutzer, mit read-only Root-Dateisystem, ohne Capabilities und mit `no-new-privileges`.
+- Trivy ist auf Version **0.76.2** gepinnt und wird beim Bauen per SHA256 geprüft (Hintergrund: [Supply-Chain-Angriff auf Trivy im März 2026](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23)). Die Trivy-Telemetrie ist abgeschaltet.
+- **Ausgehende Verbindungen:**
+  - `mirror.gcr.io`/`ghcr.io` für die Trivy-Datenbank
+  - `database.clamav.net` für die ClamAV-Signaturen
+  - `cisa.gov` (Fallback `raw.githubusercontent.com`) für den KEV-Katalog
+  - `api.osv.dev` für den Schadpaket-Abgleich. Gesendet werden nur Paketname, Version und Ökosystem, keine Container- oder Hostnamen. Abschaltbar mit `OSV_MALWARE_CHECK=false`.
+  - `api.pushover.net` bzw. dein SMTP-Server für die Benachrichtigungen
+
+## Grenzen (ehrlich)
+
+- **Gescannt wird nach dem Update, nicht davor.** Wenn Watchtower ein Image zieht und sofort startet, läuft der Container schon, bevor DockAngel fertig ist. Mit `MALWARE_ACTION=stop` wird er bei einem Fund wenigstens direkt gestoppt.
+- **ClamAV erkennt bekannte Malware** (Cryptominer, Webshells, bekannte Backdoors). Neue, gezielte Supply-Chain-Angriffe erkennt es meist nicht. Dafür ist der OSV-Abgleich da, aber der kennt auch nur bereits gemeldete Pakete.
+- **Volumes und Bind-Mounts werden nicht gescannt**, nur das Container-Dateisystem (Image + Änderungen zur Laufzeit).
+- Viele CVEs in Images kannst du nicht selbst beheben, sondern nur durch ein Update des Images. „Fix verfügbar“ heißt: Der Hersteller des Images könnte updaten. Debian-basierte Images haben außerdem viele Lücken mit Status „affected“, für die Debian keinen Fix plant.
+- Kein Code-Scan (SAST), keine IaC-Prüfung, keine Repo-Integration. Das macht Aikido zusätzlich.
+
+## Fehlersuche
+
+| Problem | Lösung |
+|---|---|
+| `HTTP 403 … Socket-Proxy verweigert` | `ALLOW_EXPORT: 1` und `IMAGES: 1` beim `socket-proxy` setzen, aktuelles Proxy-Image ziehen |
+| `clamd ist beim Start abgestürzt` | zu wenig RAM, mindestens ~2 GB frei |
+| Testnachricht schlägt fehl | Fehlertext steht unter Einstellungen beim Kanal; bei SMTP Port/Verschlüsselung prüfen (587 = STARTTLS, 465 = SSL) |
+| Fehlalarm von ClamAV | Signatur in `CLAMAV_IGNORE_SIGNATURES` eintragen (steht in Meldung und Dashboard) |
+| Docker-Socket liegt woanders (z. B. rootless) | Pfad im `volumes:` des Socket-Proxys anpassen |
+
+## Trivy aktualisieren
+
+1. Neue Version unter https://github.com/aquasecurity/trivy/releases auswählen. Ein paar Tage abwarten und prüfen, ob es Sicherheitsmeldungen dazu gibt.
+2. Aus `trivy_<version>_checksums.txt` die SHA256-Werte für `Linux-64bit.tar.gz` und `Linux-ARM64.tar.gz` übernehmen.
+3. `TRIVY_VERSION`, `TRIVY_SHA256_AMD64`, `TRIVY_SHA256_ARM64` im `Dockerfile` anpassen, dann `docker compose up -d --build`.
+
+## Entwicklung
+
+```bash
+python -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python -m unittest discover -s tests
+```

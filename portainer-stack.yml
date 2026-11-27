@@ -1,0 +1,127 @@
+# DockAngel – Portainer-Stack
+#
+# Installation:
+#   1. Stacks → Add stack → Name "dockangel" → Web editor: diese Datei einfügen
+#   2. Environment variables → Advanced mode: Inhalt von portainer.env.example einfügen und anpassen
+#      (mindestens DASHBOARD_PASSWORD – mit dem Platzhalter startet DockAngel nicht)
+#   3. Deploy the stack → http://<server>:8091 (Benutzer/Passwort aus DASHBOARD_USER/DASHBOARD_PASSWORD)
+#   4. Im Dashboard unter „Einstellungen“ Pushover und/oder E-Mail eintragen und „Testnachricht senden“
+#
+# Das Image kommt von ghcr.io/vdite/dockangel. Selbst gebautes Image (z. B. per Portainer-Import):
+# DOCKANGEL_IMAGE=dockangel:test setzen.
+#
+# Beim ersten Start lädt DockAngel die Trivy-Datenbank (~1,8 GB) und die ClamAV-Signaturen (~110 MB)
+# und scannt dann alle laufenden Container einmal komplett. Fortschritt: Container-Logs von "dockangel".
+# Daten: ${DATA_DIR} (Standard /DATA/AppData/dockangel). Zum Sichern reicht dockangel.db.
+
+services:
+  # Nur lesender Zugriff auf die Docker API – DockAngel bekommt den Socket nie direkt
+  socket-proxy:
+    image: lscr.io/linuxserver/socket-proxy:latest
+    container_name: dockangel-socket-proxy
+    environment:
+      CONTAINERS: 1
+      ALLOW_EXPORT: 1
+      IMAGES: 1
+      EVENTS: 1
+      PING: 1
+      VERSION: 1
+      POST: 0
+      ALLOW_STOP: ${ALLOW_STOP:-0}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    read_only: true
+    tmpfs:
+      - /run
+    networks:
+      - dockangel
+    restart: unless-stopped
+
+  init-perms:
+    image: alpine:3.20
+    container_name: dockangel-init-perms
+    command: chown -R 10001:10001 /data
+    volumes:
+      - ${DATA_DIR:-/DATA/AppData/dockangel}:/data
+    network_mode: none
+    restart: "no"
+
+  dockangel:
+    image: ${DOCKANGEL_IMAGE:-ghcr.io/vdite/dockangel:latest}
+    container_name: dockangel
+    restart: unless-stopped
+    depends_on:
+      socket-proxy:
+        condition: service_started
+      init-perms:
+        condition: service_completed_successfully
+    init: true
+    ports:
+      - "${APP_PORT:-8091}:8080"
+    volumes:
+      - ${DATA_DIR:-/DATA/AppData/dockangel}:/data
+    networks:
+      - dockangel
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    environment:
+      DOCKER_HOST: tcp://socket-proxy:2375
+      TZ: ${TZ:-Europe/Berlin}
+      DASHBOARD_PORT: "8080"
+      DASHBOARD_USER: ${DASHBOARD_USER:-admin}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      DASHBOARD_URL: ${DASHBOARD_URL:-}
+
+      VULN_SCAN_TIMES: ${VULN_SCAN_TIMES:-03:30}
+      RECONCILE_MINUTES: ${RECONCILE_MINUTES:-15}
+      DEBOUNCE_SECONDS: ${DEBOUNCE_SECONDS:-45}
+      SCAN_STOPPED: ${SCAN_STOPPED:-false}
+      ONLY_LABELED: ${ONLY_LABELED:-false}
+
+      NOTIFY_MIN_SEVERITY: ${NOTIFY_MIN_SEVERITY:-HIGH}
+      NOTIFY_ONLY_FIXABLE: ${NOTIFY_ONLY_FIXABLE:-false}
+      NOTIFY_KEV: ${NOTIFY_KEV:-true}
+      NOTIFY_CLEAN_UPDATES: ${NOTIFY_CLEAN_UPDATES:-true}
+      NOTIFY_ERRORS: ${NOTIFY_ERRORS:-true}
+      NOTIFY_MAX_ITEMS: ${NOTIFY_MAX_ITEMS:-10}
+
+      MALWARE_ON_UPDATE: ${MALWARE_ON_UPDATE:-true}
+      MALWARE_INITIAL_SCAN: ${MALWARE_INITIAL_SCAN:-true}
+      MALWARE_RESCAN_DAYS: ${MALWARE_RESCAN_DAYS:-7}
+      MALWARE_ACTION: ${MALWARE_ACTION:-notify}
+      CLAMAV_MAX_FILE_MB: ${CLAMAV_MAX_FILE_MB:-100}
+      CLAMAV_THREADS: ${CLAMAV_THREADS:-2}
+      CLAMAV_KEEP_RUNNING: ${CLAMAV_KEEP_RUNNING:-false}
+      CLAMAV_DETECT_PUA: ${CLAMAV_DETECT_PUA:-false}
+      CLAMAV_IGNORE_SIGNATURES: ${CLAMAV_IGNORE_SIGNATURES:-}
+      CLAMAV_IGNORE_PATHS: ${CLAMAV_IGNORE_PATHS:-}
+
+      TRIVY_SCANNERS: ${TRIVY_SCANNERS:-vuln}
+      TRIVY_IGNORE_UNFIXED: ${TRIVY_IGNORE_UNFIXED:-false}
+      KEV_ENABLED: ${KEV_ENABLED:-true}
+      OSV_MALWARE_CHECK: ${OSV_MALWARE_CHECK:-true}
+
+      # Nur Startwerte beim allerersten Start – danach gilt, was im Dashboard gespeichert ist
+      PUSHOVER_TOKEN: ${PUSHOVER_TOKEN:-}
+      PUSHOVER_USER: ${PUSHOVER_USER:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_TO: ${SMTP_TO:-}
+
+      # KI-Zugang (MCP) für Claude Code & Co. – leer = aus
+      MCP_TOKEN: ${MCP_TOKEN:-}
+
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+networks:
+  dockangel:

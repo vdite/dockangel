@@ -1,0 +1,152 @@
+# DockAngel für ZimaOS / CasaOS
+#
+# Installation: App Store → „Benutzerdefinierte App“ → Import → diese Datei.
+# VOR dem Import DASHBOARD_PASSWORD ändern – mit dem Platzhalter startet DockAngel nicht.
+# Danach: http://<zimaos>:8091 (Benutzer admin) → Einstellungen → Pushover/E-Mail eintragen.
+#
+# Hinweise zu dieser Datei:
+#   - Feste Werte statt ${VARIABLEN}: ZimaOS ersetzt „$“ beim Import doppelt.
+#   - Alle Dienste in EINEM Netzwerk: ZimaOS behält pro Dienst nur das erste.
+#   - DOCKER_HOST nutzt den Containernamen: Netzwerk-Aliase verwirft ZimaOS.
+# Weitere Einstellungen (Zeitplan, Schwellen, ClamAV …): siehe .env.example im Repository.
+
+name: dockangel
+
+services:
+  # Nur lesender Zugriff auf die Docker API – DockAngel bekommt den Socket nie direkt
+  socket-proxy:
+    image: lscr.io/linuxserver/socket-proxy:latest
+    container_name: dockangel-socket-proxy
+    restart: unless-stopped
+    environment:
+      CONTAINERS: "1"
+      ALLOW_EXPORT: "1"
+      IMAGES: "1"
+      EVENTS: "1"
+      PING: "1"
+      VERSION: "1"
+      POST: "0"
+      ALLOW_STOP: "0"
+    volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        read_only: true
+    read_only: true
+    tmpfs:
+      - /run
+    networks:
+      - dockangel
+
+  # Datenordner gehört sonst root – DockAngel läuft als Benutzer 10001
+  init-perms:
+    image: alpine:3.20
+    container_name: dockangel-init-perms
+    command: chown -R 10001:10001 /data
+    restart: "no"
+    volumes:
+      - type: bind
+        source: /DATA/AppData/dockangel
+        target: /data
+    networks:
+      - dockangel
+
+  dockangel:
+    image: ghcr.io/vdite/dockangel:latest
+    container_name: dockangel
+    restart: unless-stopped
+    depends_on:
+      socket-proxy:
+        condition: service_started
+      init-perms:
+        condition: service_completed_successfully
+    init: true
+    ports:
+      - target: 8080
+        published: "8091"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /DATA/AppData/dockangel
+        target: /data
+    networks:
+      - dockangel
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    environment:
+      DOCKER_HOST: tcp://dockangel-socket-proxy:2375
+      TZ: Europe/Berlin
+      DASHBOARD_PORT: "8080"
+      DASHBOARD_USER: admin
+      DASHBOARD_PASSWORD: BITTE-AENDERN
+      DASHBOARD_URL: ""
+      VULN_SCAN_TIMES: "03:30"
+      NOTIFY_MIN_SEVERITY: HIGH
+      MALWARE_ON_UPDATE: "true"
+      MALWARE_INITIAL_SCAN: "true"
+      MALWARE_RESCAN_DAYS: "7"
+      OSV_MALWARE_CHECK: "true"
+      MCP_TOKEN: ""
+    x-casaos:
+      envs:
+        - container: DASHBOARD_PASSWORD
+          description:
+            en_us: Dashboard password for user admin – must be changed
+            de_de: Passwort fürs Dashboard (Benutzer admin) – unbedingt ändern
+        - container: DASHBOARD_URL
+          description:
+            en_us: "Dashboard address for links in notifications, e.g. http://zimaos.local:8091"
+            de_de: "Adresse des Dashboards für Links in Benachrichtigungen, z. B. http://zimaos.local:8091"
+        - container: VULN_SCAN_TIMES
+          description:
+            en_us: Time(s) of the daily vulnerability scan, comma-separated (HH:MM)
+            de_de: Uhrzeit(en) des täglichen Schwachstellen-Scans, kommagetrennt (HH:MM)
+        - container: NOTIFY_MIN_SEVERITY
+          description:
+            en_us: Notify about new vulnerabilities from this severity (LOW, MEDIUM, HIGH, CRITICAL)
+            de_de: Neue Schwachstellen ab diesem Schweregrad melden (LOW, MEDIUM, HIGH, CRITICAL)
+        - container: MCP_TOKEN
+          description:
+            en_us: Optional token (min. 24 chars) to let an AI assistant such as Claude Code query the results via /mcp
+            de_de: Optionales Token (mind. 24 Zeichen), damit ein KI-Assistent wie Claude Code die Ergebnisse über /mcp abfragen kann
+      ports:
+        - container: "8080"
+          description:
+            en_us: Web UI
+            de_de: Weboberfläche
+      volumes:
+        - container: /data
+          description:
+            en_us: Database, notification settings, Trivy and ClamAV databases
+            de_de: Datenbank, Benachrichtigungs-Einstellungen, Trivy- und ClamAV-Datenbanken
+
+networks:
+  dockangel:
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: dockangel
+  author: self
+  developer: self
+  category: Utilities
+  title:
+    en_us: DockAngel
+  tagline:
+    en_us: Vulnerability and malware scanner for your Docker apps
+    de_de: Schwachstellen- und Malware-Scanner für deine Docker-Apps
+  description:
+    en_us: Scans the images of all running containers daily for known vulnerabilities (Trivy), checks every updated container with ClamAV for malware, flags actively exploited CVEs (CISA KEV) and known malicious packages (OSV), and notifies via Pushover or e-mail.
+    de_de: Prüft täglich die Images aller laufenden Container auf bekannte Schwachstellen (Trivy), scannt jeden aktualisierten Container mit ClamAV auf Malware, markiert aktiv ausgenutzte Lücken (CISA KEV) und bekannte Schadpakete (OSV) und meldet per Pushover oder E-Mail.
+  scheme: http
+  hostname: ""
+  port_map: "8091"
+  index: /
+  icon: https://raw.githubusercontent.com/vdite/dockangel/main/assets/icon.png

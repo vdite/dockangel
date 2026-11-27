@@ -1,0 +1,66 @@
+name: dockangel
+
+services:
+  # Gibt DockAngel nur lesenden Zugriff auf die Docker API.
+  # Den Docker-Socket direkt einzubinden wäre gleichbedeutend mit Root-Rechten auf dem Host.
+  socket-proxy:
+    image: lscr.io/linuxserver/socket-proxy:latest
+    container_name: dockangel-socket-proxy
+    environment:
+      CONTAINERS: 1    # Container auflisten und inspizieren (GET)
+      ALLOW_EXPORT: 1  # Container-Dateisystem lesen (docker export) – braucht der Malware-Scan
+      IMAGES: 1        # Images inspizieren/exportieren – braucht Trivy
+      EVENTS: 1        # Container-Starts sofort mitbekommen
+      PING: 1
+      VERSION: 1
+      POST: 0          # keinerlei schreibende API-Aufrufe
+      ALLOW_STOP: 0    # auf 1 setzen, falls MALWARE_ACTION=stop genutzt werden soll
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    read_only: true
+    tmpfs:
+      - /run
+    networks:
+      - socket
+    restart: unless-stopped
+
+  dockangel:
+    image: ghcr.io/vdite/dockangel:latest
+    build: .   # selbst bauen: docker compose up -d --build
+    container_name: dockangel
+    depends_on:
+      - socket-proxy
+    init: true
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DOCKER_HOST: tcp://socket-proxy:2375
+      TZ: ${TZ:-Europe/Berlin}
+      DASHBOARD_PORT: 8080
+    volumes:
+      - dockangel-data:/data
+    ports:
+      # Standard: Dashboard nur auf dem Host selbst erreichbar.
+      # Für Zugriff aus dem LAN DASHBOARD_BIND=0.0.0.0 und DASHBOARD_PASSWORD in .env setzen.
+      - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_HOST_PORT:-8080}:8080"
+    networks:
+      - socket
+      - default
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # ClamAV braucht während eines Malware-Scans bis ~1,2 GB RAM (im Leerlauf ~200 MB).
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+networks:
+  socket:
+    internal: true   # Socket-Proxy ist von außen und für andere Container unerreichbar
+
+volumes:
+  dockangel-data:
