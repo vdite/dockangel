@@ -1,21 +1,21 @@
-# DockAngel – Portainer-Stack
+# DockAngel – Portainer stack
 #
 # Installation:
-#   1. Stacks → Add stack → Name "dockangel" → Web editor: diese Datei einfügen
-#   2. Environment variables → Advanced mode: Inhalt von portainer.env.example einfügen und anpassen
-#      (mindestens DASHBOARD_PASSWORD – mit dem Platzhalter startet DockAngel nicht)
-#   3. Deploy the stack → http://<server>:8091 (Benutzer/Passwort aus DASHBOARD_USER/DASHBOARD_PASSWORD)
-#   4. Im Dashboard unter „Einstellungen“ Pushover und/oder E-Mail eintragen und „Testnachricht senden“
+#   1. Stacks → Add stack → name "dockangel" → Web editor: paste this file
+#   2. Environment variables → Advanced mode: paste the content of portainer.env.example and adjust it
+#      (at least DASHBOARD_PASSWORD – DockAngel refuses to start with the placeholder)
+#   3. Deploy the stack → http://<server>:8091 (user/password from DASHBOARD_USER/DASHBOARD_PASSWORD)
+#   4. In the dashboard under "Einstellungen" (settings), enter Pushover and/or email and send a test message
 #
-# Das Image kommt von ghcr.io/vdite/dockangel. Selbst gebautes Image (z. B. per Portainer-Import):
-# DOCKANGEL_IMAGE=dockangel:test setzen.
+# The image comes from ghcr.io/vdite/dockangel. Self-built image (e.g. via Portainer import):
+# set DOCKANGEL_IMAGE=dockangel:test.
 #
-# Beim ersten Start lädt DockAngel die Trivy-Datenbank (~1,8 GB) und die ClamAV-Signaturen (~110 MB)
-# und scannt dann alle laufenden Container einmal komplett. Fortschritt: Container-Logs von "dockangel".
-# Daten: ${DATA_DIR} (Standard /DATA/AppData/dockangel). Zum Sichern reicht dockangel.db.
+# On first start, DockAngel downloads the Trivy database (~1.8 GB) and the ClamAV signatures (~110 MB)
+# and then scans all running containers once completely. Progress: container logs of "dockangel".
+# Data: ${DATA_DIR} (default /DATA/AppData/dockangel). For backups, dockangel.db is enough.
 
 services:
-  # Nur lesender Zugriff auf die Docker API – DockAngel bekommt den Socket nie direkt
+  # Read-only access to the Docker API – DockAngel never gets the socket directly
   socket-proxy:
     image: lscr.io/linuxserver/socket-proxy:latest
     container_name: dockangel-socket-proxy
@@ -107,7 +107,7 @@ services:
       KEV_ENABLED: ${KEV_ENABLED:-true}
       OSV_MALWARE_CHECK: ${OSV_MALWARE_CHECK:-true}
 
-      # Nur Startwerte beim allerersten Start – danach gilt, was im Dashboard gespeichert ist
+      # Initial values for the very first start only – after that, the dashboard settings apply
       PUSHOVER_TOKEN: ${PUSHOVER_TOKEN:-}
       PUSHOVER_USER: ${PUSHOVER_USER:-}
       SMTP_HOST: ${SMTP_HOST:-}
@@ -118,7 +118,7 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       SMTP_TO: ${SMTP_TO:-}
 
-      # KI-Zugang (MCP) für Claude Code & Co. – leer = aus
+      # AI access (MCP) for Claude Code & co. – empty = off
       MCP_TOKEN: ${MCP_TOKEN:-}
 
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

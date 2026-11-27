@@ -1,19 +1,19 @@
-# DockAngel für ZimaOS / CasaOS
+# DockAngel for ZimaOS / CasaOS
 #
-# Installation: App Store → „Benutzerdefinierte App“ → Import → diese Datei.
-# VOR dem Import DASHBOARD_PASSWORD ändern – mit dem Platzhalter startet DockAngel nicht.
-# Danach: http://<zimaos>:8091 (Benutzer admin) → Einstellungen → Pushover/E-Mail eintragen.
+# Installation: App Store → "Custom App" → Import → this file.
+# Change DASHBOARD_PASSWORD BEFORE importing – DockAngel refuses to start with the placeholder.
+# Then: http://<zimaos>:8091 (user admin) → Einstellungen (settings) → enter Pushover/email.
 #
-# Hinweise zu dieser Datei:
-#   - Feste Werte statt ${VARIABLEN}: ZimaOS ersetzt „$“ beim Import doppelt.
-#   - Alle Dienste in EINEM Netzwerk: ZimaOS behält pro Dienst nur das erste.
-#   - DOCKER_HOST nutzt den Containernamen: Netzwerk-Aliase verwirft ZimaOS.
-# Weitere Einstellungen (Zeitplan, Schwellen, ClamAV …): siehe .env.example im Repository.
+# Notes on this file:
+#   - Fixed values instead of ${VARIABLES}: ZimaOS substitutes "$" twice on import.
+#   - All services in ONE network: ZimaOS keeps only the first network per service.
+#   - DOCKER_HOST uses the container name: ZimaOS drops network aliases.
+# More settings (schedule, thresholds, ClamAV …): see .env.example in the repository.
 
 name: dockangel
 
 services:
-  # Nur lesender Zugriff auf die Docker API – DockAngel bekommt den Socket nie direkt
+  # Read-only access to the Docker API – DockAngel never gets the socket directly
   socket-proxy:
     image: lscr.io/linuxserver/socket-proxy:latest
     container_name: dockangel-socket-proxy
@@ -38,7 +38,7 @@ services:
     networks:
       - dockangel
 
-  # Datenordner gehört sonst root – DockAngel läuft als Benutzer 10001
+  # The data folder would otherwise belong to root – DockAngel runs as user 10001
   init-perms:
     image: alpine:3.20
     container_name: dockangel-init-perms
@@ -84,7 +84,7 @@ services:
       TZ: Europe/Berlin
       DASHBOARD_PORT: "8080"
       DASHBOARD_USER: admin
-      DASHBOARD_PASSWORD: BITTE-AENDERN
+      DASHBOARD_PASSWORD: CHANGE-ME
       DASHBOARD_URL: ""
       VULN_SCAN_TIMES: "03:30"
       NOTIFY_MIN_SEVERITY: HIGH

@@ -1,20 +1,20 @@
 name: dockangel
 
 services:
-  # Gibt DockAngel nur lesenden Zugriff auf die Docker API.
-  # Den Docker-Socket direkt einzubinden wäre gleichbedeutend mit Root-Rechten auf dem Host.
+  # Gives DockAngel read-only access to the Docker API.
+  # Mounting the Docker socket directly would be equivalent to root access on the host.
   socket-proxy:
     image: lscr.io/linuxserver/socket-proxy:latest
     container_name: dockangel-socket-proxy
     environment:
-      CONTAINERS: 1    # Container auflisten und inspizieren (GET)
-      ALLOW_EXPORT: 1  # Container-Dateisystem lesen (docker export) – braucht der Malware-Scan
-      IMAGES: 1        # Images inspizieren/exportieren – braucht Trivy
-      EVENTS: 1        # Container-Starts sofort mitbekommen
+      CONTAINERS: 1    # list and inspect containers (GET)
+      ALLOW_EXPORT: 1  # read container filesystems (docker export) – needed by the malware scan
+      IMAGES: 1        # inspect/export images – needed by Trivy
+      EVENTS: 1        # notice container starts immediately
       PING: 1
       VERSION: 1
-      POST: 0          # keinerlei schreibende API-Aufrufe
-      ALLOW_STOP: 0    # auf 1 setzen, falls MALWARE_ACTION=stop genutzt werden soll
+      POST: 0          # no write API calls at all
+      ALLOW_STOP: 0    # set to 1 if MALWARE_ACTION=stop is used
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     read_only: true
@@ -26,7 +26,7 @@ services:
 
   dockangel:
     image: ghcr.io/vdite/dockangel:latest
-    build: .   # selbst bauen: docker compose up -d --build
+    build: .   # build yourself: docker compose up -d --build
     container_name: dockangel
     depends_on:
       - socket-proxy
@@ -41,8 +41,8 @@ services:
     volumes:
       - dockangel-data:/data
     ports:
-      # Standard: Dashboard nur auf dem Host selbst erreichbar.
-      # Für Zugriff aus dem LAN DASHBOARD_BIND=0.0.0.0 und DASHBOARD_PASSWORD in .env setzen.
+      # Default: dashboard only reachable on the host itself.
+      # For LAN access, set DASHBOARD_BIND=0.0.0.0 and DASHBOARD_PASSWORD in .env.
       - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_HOST_PORT:-8080}:8080"
     networks:
       - socket
@@ -54,13 +54,13 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # ClamAV braucht während eines Malware-Scans bis ~1,2 GB RAM (im Leerlauf ~200 MB).
+    # ClamAV needs up to ~1.2 GB RAM during a malware scan (~200 MB idle).
     stop_grace_period: 30s
     restart: unless-stopped
 
 networks:
   socket:
-    internal: true   # Socket-Proxy ist von außen und für andere Container unerreichbar
+    internal: true   # socket proxy is unreachable from outside and for other containers
 
 volumes:
   dockangel-data:
