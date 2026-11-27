@@ -87,6 +87,12 @@ CREATE TABLE IF NOT EXISTS activity (
     level     TEXT NOT NULL,
     message   TEXT NOT NULL
 );
+-- Container, deren Risiko bewusst akzeptiert ist: nur Malware/Schadpakete/KEV werden gemeldet
+CREATE TABLE IF NOT EXISTS risk_accepted (
+    container TEXT PRIMARY KEY,
+    since     TEXT NOT NULL,
+    note      TEXT
+);
 """
 
 
@@ -277,8 +283,27 @@ class State:
                 result["secrets"] += r["n"]
             result[r["severity"]] = result.get(r["severity"], 0) + r["n"]
             result["fixable"] += r["fx"] or 0
-            result["kev"] += r["k"] or 0
+        # Aktiv ausgenutzte Lücken zählen, nicht Pakete (chromium + chromium-common = 1 Lücke)
+        kev = self.row("SELECT COUNT(DISTINCT vuln_id) AS n FROM findings "
+                       "WHERE image_id = ? AND kev = 1 AND kind != 'malicious-pkg'", (image_id,))
+        result["kev"] = kev["n"] if kev else 0
         return result
+
+    # --------------------------------------------------------- risk accepted
+    def risk_accepted(self, container: str) -> sqlite3.Row | None:
+        return self.row("SELECT * FROM risk_accepted WHERE container = ?", (container,))
+
+    def risk_accepted_map(self) -> dict[str, sqlite3.Row]:
+        return {r["container"]: r for r in self.rows("SELECT * FROM risk_accepted")}
+
+    def set_risk_accepted(self, container: str, accepted: bool, note: str = "") -> None:
+        with self.tx() as db:
+            if accepted:
+                db.execute("INSERT INTO risk_accepted (container, since, note) VALUES (?, ?, ?) "
+                           "ON CONFLICT(container) DO UPDATE SET note = excluded.note",
+                           (container, now_iso(), note[:200]))
+            else:
+                db.execute("DELETE FROM risk_accepted WHERE container = ?", (container,))
 
     # -------------------------------------------------------------- baseline
     def update_baseline(self, container: str, findings: list[Finding], is_relevant) -> BaselineDiff:
@@ -355,6 +380,7 @@ class State:
                 db.execute("DELETE FROM containers WHERE name = ?", (name,))
                 db.execute("DELETE FROM baseline WHERE container = ?", (name,))
                 db.execute("DELETE FROM malware_scans WHERE container = ?", (name,))
+                db.execute("DELETE FROM risk_accepted WHERE container = ?", (name,))
             # Scan-Ergebnisse für Images, die kein bekannter Container mehr nutzt
             db.execute(
                 "DELETE FROM findings WHERE image_id NOT IN "

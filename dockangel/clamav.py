@@ -23,6 +23,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 
 from .config import Config
+from .i18n import tr
 from .models import MalwareHit, MalwareResult
 from .util import short_error
 
@@ -174,7 +175,7 @@ Bytecode yes
         if self._db_present() and time.time() - self._last_update_attempt < 3600 and not force:
             return
         self._last_update_attempt = time.time()
-        log.info("Aktualisiere ClamAV-Signaturen (freshclam) ...")
+        log.info("Updating ClamAV signatures (freshclam) ...")
         try:
             proc = subprocess.run(
                 ["freshclam", f"--config-file={self.freshclam_conf}", "--stdout"],
@@ -188,7 +189,7 @@ Bytecode yes
         if proc is not None and proc.returncode in (0, 1) and self._db_present():
             with open(self._stamp, "w", encoding="utf-8") as fh:
                 fh.write(str(time.time()))
-            log.info("ClamAV-Signaturen aktuell")
+            log.info("ClamAV signatures up to date")
             if self.running:
                 try:
                     self._command(b"RELOAD", timeout=10)
@@ -196,9 +197,10 @@ Bytecode yes
                     pass
             return
         if self._db_present():
-            log.warning("freshclam fehlgeschlagen, nutze vorhandene Signaturen: %s", detail)
+            log.warning("freshclam failed, using existing signatures: %s", detail)
             return
-        raise ClamAVError(f"Keine ClamAV-Signaturen vorhanden und freshclam fehlgeschlagen: {detail}")
+        raise ClamAVError(tr("Keine ClamAV-Signaturen vorhanden und freshclam fehlgeschlagen",
+                             "No ClamAV signatures available and freshclam failed") + f": {detail}")
 
     # ------------------------------------------------------------------- clamd
     @property
@@ -212,7 +214,7 @@ Bytecode yes
             os.unlink(self.socket_path)
         except FileNotFoundError:
             pass
-        log.info("Starte clamd (Signaturen laden dauert je nach Hardware 20 s bis 2 min) ...")
+        log.info("Starting clamd (loading signatures takes 20 s to 2 min depending on the hardware) ...")
         t0 = time.monotonic()
         # stdout enthält nur das ausführliche Start-Log; Fehler kommen über stderr
         self._proc = subprocess.Popen(["clamd", f"--config-file={self.clamd_conf}"], stdout=subprocess.DEVNULL)
@@ -221,16 +223,18 @@ Bytecode yes
             if self._proc.poll() is not None:
                 code = self._proc.returncode
                 self._proc = None
-                raise ClamAVError(f"clamd ist beim Start abgestürzt (Code {code}) – genug RAM frei?")
+                raise ClamAVError(tr(f"clamd ist beim Start abgestürzt (Code {code}) – genug RAM frei?",
+                                     f"clamd crashed on start (code {code}) – enough RAM free?"))
             try:
                 if self._command(b"PING", timeout=5) == "PONG":
-                    log.info("clamd bereit nach %.0f s (%s)", time.monotonic() - t0, self.db_version())
+                    log.info("clamd ready after %.0f s (%s)", time.monotonic() - t0, self.db_version())
                     return
             except OSError:
                 pass
             time.sleep(2)
         self.stop()
-        raise ClamAVError(f"clamd war nach {self.cfg.clamav_start_timeout} s nicht bereit")
+        raise ClamAVError(tr(f"clamd war nach {self.cfg.clamav_start_timeout} s nicht bereit",
+                             f"clamd was not ready after {self.cfg.clamav_start_timeout} s"))
 
     def stop(self) -> None:
         proc = self._proc
@@ -246,7 +250,7 @@ Bytecode yes
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-        log.info("clamd beendet")
+        log.info("clamd stopped")
 
     @contextmanager
     def session(self):
@@ -339,14 +343,14 @@ Bytecode yes
                 signature = reply.removeprefix("stream:").removesuffix(" FOUND").strip()
                 hit = MalwareHit(path=path, signature=signature, ignored=self._ignored(path, signature))
                 result.hits.append(hit)
-                log.warning("ClamAV-Fund%s: %s -> %s", " (ignoriert)" if hit.ignored else "", path, signature)
+                log.warning("ClamAV finding%s: %s -> %s", " (ignored)" if hit.ignored else "", path, signature)
             elif reply.endswith(" OK"):
                 pass
             elif "size limit" in reply.lower():
                 result.skipped += 1
             else:
                 result.errors += 1
-                log.debug("clamd-Fehler bei %s: %s", path, reply)
+                log.debug("clamd error for %s: %s", path, reply)
             if progress and result.files % 5000 == 0:
                 progress(result.files)
 
@@ -362,7 +366,7 @@ Bytecode yes
                         path = _clean_path(member.name)
                         if member.size > max_bytes:
                             result.skipped += 1
-                            log.debug("Übersprungen (größer als %d MB): %s", self.cfg.clamav_max_file_mb, path)
+                            log.debug("Skipped (larger than %d MB): %s", self.cfg.clamav_max_file_mb, path)
                             continue
                         fh = tar.extractfile(member)
                         data = fh.read() if fh else b""
@@ -387,9 +391,10 @@ Bytecode yes
 
         result.duration = time.monotonic() - t0
         if read_error is not None:
-            result.error = f"Container-Dateisystem nicht lesbar: {short_error(read_error)}"
+            result.error = tr("Container-Dateisystem nicht lesbar", "Container filesystem not readable") + f": {short_error(read_error)}"
         elif result.errors > max(10, result.files // 20):
-            result.error = f"clamd meldete Fehler bei {result.errors} von {result.files} Dateien"
+            result.error = tr(f"clamd meldete Fehler bei {result.errors} von {result.files} Dateien",
+                              f"clamd reported errors for {result.errors} of {result.files} files")
         # Ein Fund zählt immer – auch wenn der Scan danach abgebrochen ist
         if result.active_hits:
             result.status = "infected"

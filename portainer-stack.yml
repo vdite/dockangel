@@ -73,6 +73,7 @@ services:
     environment:
       DOCKER_HOST: tcp://socket-proxy:2375
       TZ: ${TZ:-Europe/Berlin}
+      LANGUAGE: ${LANGUAGE:-}
       DASHBOARD_PORT: "8080"
       DASHBOARD_USER: ${DASHBOARD_USER:-admin}
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}

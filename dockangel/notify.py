@@ -23,6 +23,7 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
 from . import __version__
+from .i18n import tr
 from .report import Message
 from .util import now_iso
 
@@ -81,10 +82,11 @@ def to_plain(markdown: str) -> str:
 
 def send_pushover(s: dict, msg: Message, url: str) -> None:
     if not (s["pushover_token"] and s["pushover_user"]):
-        raise NotifyError("API-Token oder User-Key fehlt")
+        raise NotifyError(tr("API-Token oder User-Key fehlt", "API token or user key missing"))
     text = to_plain(msg.body) or msg.title
     if len(text) > PUSHOVER_MAX:
-        text = text[:PUSHOVER_MAX - 40].rsplit("\n", 1)[0] + "\n… (gekürzt, Details im Dashboard)"
+        text = text[:PUSHOVER_MAX - 40].rsplit("\n", 1)[0] + "\n… " + tr("(gekürzt, Details im Dashboard)",
+                                                                    "(truncated, details in the dashboard)")
     data = {
         "token": s["pushover_token"], "user": s["pushover_user"],
         "title": msg.title[:250], "message": text,
@@ -92,7 +94,7 @@ def send_pushover(s: dict, msg: Message, url: str) -> None:
         "priority": "1" if msg.level == "failure" else "0",
     }
     if url:
-        data["url"], data["url_title"] = url, "Dashboard öffnen"
+        data["url"], data["url_title"] = url, tr("Dashboard öffnen", "Open dashboard")
     req = urllib.request.Request(PUSHOVER_URL, data=urllib.parse.urlencode(data).encode(),
                                  headers={"User-Agent": f"dockangel/{__version__}"})
     try:
@@ -105,18 +107,19 @@ def send_pushover(s: dict, msg: Message, url: str) -> None:
             errors = []
         raise NotifyError(f"HTTP {exc.code}: {'; '.join(errors) or exc.reason}") from None
     except (urllib.error.URLError, OSError) as exc:
-        raise NotifyError(f"nicht erreichbar: {exc}") from None
+        raise NotifyError(tr("nicht erreichbar", "not reachable") + f": {exc}") from None
     if answer.get("status") != 1:
-        raise NotifyError("; ".join(answer.get("errors") or ["unbekannte Antwort"]))
+        raise NotifyError("; ".join(answer.get("errors") or [tr("unbekannte Antwort", "unknown response")]))
 
 
 def send_smtp(s: dict, msg: Message, url: str) -> None:
     recipients = [a.strip() for a in s["smtp_to"].replace(";", ",").split(",") if a.strip()]
     sender = s["smtp_from"] or s["smtp_user"]
     if not s["smtp_host"] or not recipients:
-        raise NotifyError("SMTP-Server oder Empfänger fehlt")
+        raise NotifyError(tr("SMTP-Server oder Empfänger fehlt", "SMTP server or recipient missing"))
     if not sender:
-        raise NotifyError("Absender fehlt (Absender oder Benutzer eintragen)")
+        raise NotifyError(tr("Absender fehlt (Absender oder Benutzer eintragen)",
+                             "Sender missing (enter a sender or user)"))
     mail = EmailMessage()
     mail["Subject"] = msg.title
     mail["From"] = sender
@@ -147,7 +150,8 @@ def send_smtp(s: dict, msg: Message, url: str) -> None:
 
 
 SENDERS = {"pushover": send_pushover, "smtp": send_smtp}
-LABELS = {"pushover": "Pushover", "smtp": "E-Mail"}
+def label(channel: str) -> str:
+    return {"pushover": "Pushover", "smtp": tr("E-Mail", "Email")}.get(channel, channel)
 
 
 class Notifier:
@@ -163,9 +167,9 @@ class Notifier:
             if seed:
                 self.save(seed)
                 self.seeded_from_env = True
-                log.info("Benachrichtigungen aus der Umgebung übernommen: %s", ", ".join(seed["channels"]))
+                log.info("Notification settings taken from the environment: %s", ", ".join(seed["channels"]))
         if not self.channels:
-            log.warning("Keine Benachrichtigungen eingerichtet – im Dashboard unter Einstellungen eintragen")
+            log.warning("No notifications configured – set them up in the dashboard under Settings")
 
     # ------------------------------------------------------------ Einstellungen
     def settings(self) -> dict:
@@ -216,7 +220,7 @@ class Notifier:
                 results[channel] = ""
             except NotifyError as exc:
                 results[channel] = str(exc)
-                log.error("%s-Benachrichtigung fehlgeschlagen: %s", LABELS[channel], exc)
+                log.error("%s notification failed: %s", channel, exc)
             self._record(channel, results[channel])
         return results
 
@@ -224,16 +228,17 @@ class Notifier:
         if msg is None:
             return False
         if dedupe and self._is_duplicate(msg):
-            log.info("Identische Meldung wurde vor Kurzem schon verschickt, übersprungen: %s", msg.title)
+            log.info("Identical message was sent recently, skipped: %s", msg.title)
             return False
         log.log(logging.WARNING if msg.level in ("warning", "failure") else logging.INFO,
-                "Meldung: %s\n%s", msg.title, msg.body)
+                "Message: %s\n%s", msg.title, msg.body)
         if not self.channels:
             return False
         results = self.deliver(msg)
         return bool(results) and not any(results.values())
 
     def test(self) -> dict[str, str]:
-        msg = Message("✅ DockAngel Testmeldung",
-                      "Wenn du das liest, kommen die Benachrichtigungen an.", "success")
+        msg = Message("✅ DockAngel " + tr("Testmeldung", "test message"),
+                      tr("Wenn du das liest, kommen die Benachrichtigungen an.",
+                         "If you can read this, notifications are working."), "success")
         return self.deliver(msg)

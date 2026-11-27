@@ -16,6 +16,7 @@ import urllib.request
 
 from . import __version__
 from .config import Config, ConfigError
+from .i18n import tr
 
 log = logging.getLogger("dockangel")
 
@@ -24,7 +25,7 @@ def _load_config() -> Config:
     try:
         return Config.from_env()
     except ConfigError as exc:
-        print(f"Konfigurationsfehler: {exc}", file=sys.stderr)
+        print(f"Configuration error: {exc}", file=sys.stderr)
         sys.exit(2)
 
 
@@ -47,6 +48,16 @@ def _prepare_dirs(cfg: Config) -> None:
             pass
 
 
+def _init_language(cfg: Config, state=None) -> None:
+    from . import i18n
+    from .state import State
+
+    try:
+        i18n.resolve(cfg.language, state or State(cfg.db_path))
+    except Exception:  # noqa: BLE001 - z. B. Datenverzeichnis noch nicht da: dann Englisch
+        i18n.set_language(cfg.language or "en")
+
+
 def cmd_run() -> int:
     cfg = _load_config()
     _setup_logging(cfg.log_level)
@@ -66,13 +77,14 @@ def cmd_run() -> int:
     stop = threading.Event()
 
     def on_signal(signum, _frame):
-        log.info("Signal %s empfangen, fahre herunter ...", signum)
+        log.info("Signal %s received, shutting down ...", signum)
         stop.set()
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
     state = State(cfg.db_path)
+    _init_language(cfg, state)
     trivy = Trivy(cfg)
     clam = ClamAV(cfg)
     clam.write_configs()
@@ -81,8 +93,10 @@ def cmd_run() -> int:
         cfg, state, DockerAPI(cfg.docker_host), trivy, clam,
         KEV(cfg.kev_cache, cfg.kev_enabled), OSVMalware(cfg.osv_malware_check), notifier,
     )
-    log.info("DockAngel %s startet (%s, CVE-Scan täglich um %s, Malware-Scan bei Updates: %s)",
-             __version__, trivy.version(), ", ".join(cfg.vuln_scan_times), "ja" if cfg.malware_on_update else "nein")
+    from .i18n import language
+    log.info("DockAngel %s starting (%s, daily CVE scan at %s, malware scan on updates: %s, language: %s)",
+             __version__, trivy.version(), ", ".join(cfg.vuln_scan_times), "yes" if cfg.malware_on_update else "no",
+             language())
     server = serve(cfg, state, engine, notifier, stop)
 
     events_api = DockerAPI(cfg.docker_host)  # eigene Verbindung für den langlebigen Event-Stream
@@ -91,7 +105,7 @@ def cmd_run() -> int:
         return 0
 
     def on_container_start(name: str) -> None:
-        log.debug("Container gestartet: %s", name)
+        log.debug("Container started: %s", name)
         engine.submit(Job("reconcile", reason=f"start {name}"))
 
     threads = [
@@ -105,7 +119,7 @@ def cmd_run() -> int:
     server.shutdown()
     clam.stop()
     threads[0].join(timeout=5)
-    log.info("Beendet")
+    log.info("Stopped")
     return 0
 
 
@@ -124,29 +138,34 @@ def _api(cfg: Config, method: str, path: str, payload: dict | None = None):
 
 def cmd_scan(containers: list[str], malware: bool) -> int:
     cfg = _load_config()
+    _init_language(cfg)
     try:
         result = _api(cfg, "POST", "/api/scan", {"targets": containers, "malware": malware})
     except (urllib.error.URLError, OSError) as exc:
-        print(f"DockAngel-Dienst nicht erreichbar: {exc}", file=sys.stderr)
+        print(tr("DockAngel-Dienst nicht erreichbar", "DockAngel service not reachable") + f": {exc}", file=sys.stderr)
         return 1
-    what = ", ".join(containers) if containers else "alle Container"
-    print(f"Scan eingeplant für {what} (Malware: {'ja' if result.get('malware') else 'nein'}). "
-          "Ergebnis kommt per Benachrichtigung und im Dashboard.")
+    what = ", ".join(containers) if containers else tr("alle Container", "all containers")
+    yes_no = tr("ja", "yes") if result.get("malware") else tr("nein", "no")
+    print(tr(f"Scan eingeplant für {what} (Malware: {yes_no}). Ergebnis kommt per Benachrichtigung und im Dashboard.",
+             f"Scan queued for {what} (malware: {yes_no}). The result arrives via notification and in the dashboard."))
     return 0
 
 
 def cmd_status() -> int:
     cfg = _load_config()
+    _init_language(cfg)
     try:
         data = _api(cfg, "GET", "/api/status")
     except (urllib.error.URLError, OSError) as exc:
-        print(f"DockAngel-Dienst nicht erreichbar: {exc}", file=sys.stderr)
+        print(tr("DockAngel-Dienst nicht erreichbar", "DockAngel service not reachable") + f": {exc}", file=sys.stderr)
         return 1
-    print(f"Status: {data['status']}   letzter Tagesscan: {data.get('last_daily') or '–'}")
+    print(f"Status: {data['status']}   " + tr("letzter Tagesscan", "last daily scan") + f": {data.get('last_daily') or '–'}")
     print(f"{'CONTAINER':<32} {'CRIT':>5} {'HIGH':>5} {'MED':>5} {'KEV':>4}  MALWARE")
     for c in data["containers"]:
         n = c["counts"] or {}
         mal = (c["malware"] or {}).get("status", "–")
+        if c.get("risk_accepted"):
+            mal += "  (" + tr("Risiko akzeptiert", "risk accepted") + ")"
         print(f"{c['name'][:32]:<32} {n.get('CRITICAL', '–'):>5} {n.get('HIGH', '–'):>5} "
               f"{n.get('MEDIUM', '–'):>5} {n.get('kev', '–'):>4}  {mal}")
     return 0
@@ -164,30 +183,33 @@ def cmd_health() -> int:
 def cmd_test_notify() -> int:
     cfg = _load_config()
     _setup_logging(cfg.log_level)
-    from .notify import LABELS, Notifier
+    from .notify import Notifier, label
     from .state import State
 
-    notifier = Notifier(State(cfg.db_path), cfg.dashboard_url)
+    state = State(cfg.db_path)
+    _init_language(cfg, state)
+    notifier = Notifier(state, cfg.dashboard_url)
     if not notifier.channels:
-        print("Keine Benachrichtigung eingerichtet – im Dashboard unter Einstellungen eintragen.", file=sys.stderr)
+        print(tr("Keine Benachrichtigung eingerichtet – im Dashboard unter Einstellungen eintragen.",
+                 "No notifications set up – configure them in the dashboard under Settings."), file=sys.stderr)
         return 1
     results = notifier.test()
     for channel, error in results.items():
-        print(f"{LABELS[channel]}: {'gesendet' if not error else 'FEHLER – ' + error}")
+        print(f"{label(channel)}: " + (tr("gesendet", "sent") if not error else tr("FEHLER", "ERROR") + " – " + error))
     return 0 if not any(results.values()) else 1
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="dockangel", description="CVE- und Malware-Scanner für Docker-Container")
+    parser = argparse.ArgumentParser(prog="dockangel", description="CVE and malware scanner for Docker containers")
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="cmd")
-    sub.add_parser("run", help="Dienst starten (Standard)")
-    p_scan = sub.add_parser("scan", help="Scan sofort anstoßen (im laufenden Dienst)")
-    p_scan.add_argument("containers", nargs="*", help="Containernamen (leer = alle)")
-    p_scan.add_argument("--malware", action="store_true", help="zusätzlich mit ClamAV auf Malware prüfen")
-    sub.add_parser("status", help="Kurzübersicht ausgeben")
-    sub.add_parser("health", help="Healthcheck für Docker")
-    sub.add_parser("test-notify", help="Testbenachrichtigung senden")
+    sub.add_parser("run", help="start the service (default)")
+    p_scan = sub.add_parser("scan", help="trigger a scan now (in the running service)")
+    p_scan.add_argument("containers", nargs="*", help="container names (empty = all)")
+    p_scan.add_argument("--malware", action="store_true", help="additionally scan for malware with ClamAV")
+    sub.add_parser("status", help="print a short overview")
+    sub.add_parser("health", help="health check for Docker")
+    sub.add_parser("test-notify", help="send a test notification")
     args = parser.parse_args(argv)
 
     if args.cmd in (None, "run"):

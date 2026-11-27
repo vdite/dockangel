@@ -82,6 +82,7 @@ services:
     environment:
       DOCKER_HOST: tcp://dockangel-socket-proxy:2375
       TZ: Europe/Berlin
+      LANGUAGE: en
       DASHBOARD_PORT: "8080"
       DASHBOARD_USER: admin
       DASHBOARD_PASSWORD: CHANGE-ME
@@ -95,6 +96,10 @@ services:
       MCP_TOKEN: ""
     x-casaos:
       envs:
+        - container: LANGUAGE
+          description:
+            en_us: "Language of dashboard and notifications: en or de"
+            de_de: "Sprache von Dashboard und Benachrichtigungen: en oder de"
         - container: DASHBOARD_PASSWORD
           description:
             en_us: Dashboard password for user admin – must be changed

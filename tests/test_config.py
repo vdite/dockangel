@@ -12,7 +12,7 @@ class PlaceholderPasswordTests(unittest.TestCase):
     def test_placeholder_from_templates_is_rejected(self):
         for value in ("BITTE-AENDERN", "change-me", "CHANGEME"):
             with mock.patch.dict(os.environ, {"DASHBOARD_PASSWORD": value}):
-                with self.assertRaisesRegex(ConfigError, "Platzhalter"):
+                with self.assertRaisesRegex(ConfigError, "placeholder"):
                     Config.from_env()
 
     def test_real_password_and_empty_are_accepted(self):

@@ -17,6 +17,12 @@ from dockangel import notify, web  # noqa: E402
 from dockangel.config import Config  # noqa: E402
 from dockangel.report import Message  # noqa: E402
 from dockangel.state import State  # noqa: E402
+from dockangel import i18n  # noqa: E402
+
+
+def setUpModule():
+    # Diese Tests prüfen die deutschen Texte; Englisch wird in test_i18n getestet
+    i18n.set_language("de")
 
 
 def make_state() -> State:

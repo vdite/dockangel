@@ -32,11 +32,11 @@ class DockerAPI:
             try:
                 self._api = None
                 version = self.api.version()
-                log.info("Docker Engine %s (API %s) über %s erreichbar",
+                log.info("Docker Engine %s (API %s) reachable via %s",
                          version.get("Version"), version.get("ApiVersion"), self.host)
                 return True
             except (DockerException, OSError) as exc:
-                log.warning("Docker API unter %s nicht erreichbar (%s), neuer Versuch in %ss",
+                log.warning("Docker API at %s not reachable (%s), retrying in %ss",
                             self.host, exc, delay)
                 if stop_event.wait(delay):
                     return False
@@ -85,5 +85,5 @@ class DockerAPI:
                     attrs = (event.get("Actor") or {}).get("Attributes") or {}
                     on_event(attrs.get("name", ""))
             except Exception as exc:  # noqa: BLE001 - Stream-Abbrüche sind normal
-                log.debug("Docker-Event-Stream unterbrochen: %s", exc)
+                log.debug("Docker event stream interrupted: %s", exc)
             stop_event.wait(5)

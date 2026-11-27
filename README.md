@@ -13,11 +13,12 @@ Self-hosted security guard for your Docker apps, inspired by tools like aikido.d
 - **Before/after on updates:** "this update: +3 new, −9 fixed".
 - **Notifications via Pushover and/or email (SMTP)**, set up directly in the dashboard, with a test message. Malware findings are sent with high priority on Pushover.
 - **Dashboard** with an overview per Compose project, a detail page per container, filters (High and above, fixable only, KEV) and a settings page.
+- **Accept risk per container:** for legacy apps that cannot be updated without breaking, DockAngel then only reports malware and newly actively exploited vulnerabilities, and leaves them out of the totals.
 - **AI assistant (MCP):** Claude Code and other assistants can query the results directly and help you assess them.
 
 > ClamAV alone does not find vulnerabilities, only malware signatures. That is why Trivy is included for the CVEs.
 
-> **Language:** The dashboard, notifications and log messages are currently in German only. This documentation is available in English and [German](README.de.md).
+> **Language:** Dashboard, notifications and CLI output are available in English and German (`LANGUAGE=en` or `de`). Log messages are always English.
 
 ## What it looks like
 
@@ -52,17 +53,17 @@ The malware scan streams the container filesystem via `docker export` and sends 
 
 ## Installation
 
-The ready-made image for amd64 and arm64 is available as `ghcr.io/vdite/dockangel:latest`. It is rebuilt every Monday so that security updates of the base images arrive. Releases are additionally tagged, e.g. `0.1.3`.
+The ready-made image for amd64 and arm64 is available as `ghcr.io/vdite/dockangel:latest`. It is rebuilt every Monday so that security updates of the base images arrive. Releases are additionally tagged, e.g. `0.1.4`.
 
 In every variant: **set your own dashboard password.** With the placeholder `CHANGE-ME` from the templates, DockAngel deliberately refuses to start.
 
-On first start, DockAngel downloads the Trivy database (~1.8 GB) and the ClamAV signatures (~110 MB) and scans all running containers once completely. Afterwards it sends a summary "DockAngel aktiv – N Container geprüft". The dashboard (top right) and the container logs of `dockangel` show the progress.
+On first start, DockAngel downloads the Trivy database (~1.8 GB) and the ClamAV signatures (~110 MB) and scans all running containers once completely. Afterwards it sends a summary "DockAngel active – N containers checked". The dashboard (top right) and the container logs of `dockangel` show the progress.
 
 ### ZimaOS / CasaOS
 
-1. Download [`zimaos.docker-compose.yml`](zimaos.docker-compose.yml) and change `DASHBOARD_PASSWORD`. Optionally adjust `DASHBOARD_URL` (for links in notifications) and the port `8091`.
+1. Download [`zimaos.docker-compose.yml`](zimaos.docker-compose.yml) and change `DASHBOARD_PASSWORD`. Optionally adjust `LANGUAGE` (`en`/`de`), `DASHBOARD_URL` (for links in notifications) and the port `8091`.
 2. App Store → *Custom App* → **Import** → select the file → install.
-3. Open `http://<zimaos>:8091`, user `admin`, then enter Pushover and/or email under **Einstellungen** (settings).
+3. Open `http://<zimaos>:8091`, user `admin`, then enter Pushover and/or email under **Settings**.
 
 The file takes the quirks of the ZimaOS import into account: fixed values instead of `${VARIABLES}`, one shared network for all services and container names as hostnames. Data is stored in `/DATA/AppData/dockangel`. ZimaOS itself shows available image updates.
 
@@ -71,7 +72,7 @@ The file takes the quirks of the ZimaOS import into account: fixed values instea
 1. *Stacks* → *Add stack* → name `dockangel` → paste the content of [`portainer-stack.yml`](portainer-stack.yml) into the web editor.
 2. Below, under *Environment variables* → *Advanced mode*, paste the content of [`portainer.env.example`](portainer.env.example) and adjust it (`NAME=value` lines, no indentation). At least change `DASHBOARD_PASSWORD`. The filled-in version contains your password, so keep it out of Git.
 3. *Deploy the stack*. Dashboard: `http://<server>:8091`.
-4. In the dashboard, enter Pushover and/or email under **Einstellungen** → **Speichern & Testnachricht senden** (save & send test message).
+4. In the dashboard, enter Pushover and/or email under **Settings** → **Save & send test message**.
 
 **Update:** *Stacks* → `dockangel` → *Update the stack* with "Re-pull image". If a new setting was added, also replace the YAML with the current `portainer-stack.yml`. Otherwise the variable does not reach the container, even if it is set below. The running version is shown at the top right of the dashboard.
 
@@ -99,7 +100,7 @@ In Portainer, go to *Images* → **Import** → upload `dockangel-amd64.tar` (no
 
 ## Notifications
 
-Set up in the dashboard under **Einstellungen** (settings):
+Set up in the dashboard under **Settings**:
 
 - **Pushover:** API token of your own Pushover application and your user key. Malware findings are sent with high priority (bypasses quiet hours). Long messages are truncated to 1,024 characters; the link leads to the dashboard (set `DASHBOARD_URL` for that).
 - **Email (SMTP):** server, port, encryption (STARTTLS/SSL/none), user, password, sender and recipients (comma-separated).
@@ -128,7 +129,7 @@ This is what an assessment in Claude Code looks like, based on the data it fetch
 
 | Tool | Purpose |
 |---|---|
-| `get_overview` | Status and all containers with counters, base OS, last scans |
+| `get_overview` | Status and all containers with counters, base OS, risk acceptance, last scans |
 | `get_container` | Details, malware scans with findings, most important vulnerabilities, activity |
 | `list_findings` | Findings of a container, filterable (severity, fixable only, KEV, kind) |
 | `find_vulnerability` | Which containers are affected by a CVE or a package |
@@ -153,6 +154,15 @@ Package names, file paths and titles come from the scanned images. A manipulated
 **"Relevant"** means: severity ≥ `NOTIFY_MIN_SEVERITY` (default HIGH), or actively exploited (KEV), or a known malicious package. A finding is reported exactly when it becomes relevant for the first time. That can be a new image, a newly published CVE, an upgraded severity or a new entry in the KEV catalog.
 
 Several updates in quick succession (e.g. Watchtower at 4 a.m.) are bundled into one message (`DEBOUNCE_SECONDS`).
+
+## Accept risk (legacy apps)
+
+Some apps cannot be updated without breaking, or bundle a whole browser with thousands of CVEs. On the container's detail page, **Accept risk** (with an optional reason) changes two things for that container:
+
+- Only malware, known malicious packages and **newly** actively exploited vulnerabilities (KEV) are reported, no longer every new CVE.
+- It is excluded from the totals on the overview and marked with ✋. Its findings stay visible.
+
+**Notify normally again** on the same page undoes it. The setting is stored in DockAngel, nothing changes in the app itself.
 
 ## Control via labels
 
@@ -183,7 +193,7 @@ JSON API: `GET /api/status`, `POST /api/scan` (`{"targets": ["name"], "malware":
 ```bash
 docker run -d --name eicar-test alpine sh -c \
   'printf "%s" "X5O!P%@AP[4\PZX54(P^)7CC)7}\$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!\$H+H*" > /root/eicar.com; sleep infinity'
-# after ~1 minute: notification "🚨 Malware gefunden: eicar-test"
+# after ~1 minute: notification "🚨 Malware found: eicar-test"
 docker rm -f eicar-test
 ```
 
@@ -193,6 +203,7 @@ All options with explanations are listed in [`.env.example`](.env.example). The 
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `LANGUAGE` | `en`¹ | language of dashboard, notifications and CLI output: `en` or `de` |
 | `NOTIFY_MIN_SEVERITY` | `HIGH` | notification threshold |
 | `NOTIFY_ONLY_FIXABLE` | `false` | only report vulnerabilities with an available fix |
 | `VULN_SCAN_TIMES` | `03:30` | time(s) of the daily scan |
@@ -202,6 +213,8 @@ All options with explanations are listed in [`.env.example`](.env.example). The 
 | `CLAMAV_IGNORE_SIGNATURES` / `CLAMAV_IGNORE_PATHS` | – | hide false positives (`*` allowed) |
 | `TRIVY_SCANNERS` | `vuln` | `vuln,secret` additionally finds embedded keys |
 | `OSV_MALWARE_CHECK` | `true` | malicious package check (sends package names to api.osv.dev) |
+
+¹ Without `LANGUAGE`, new installations start in English; installations from before 0.1.4 stay German.
 
 ## Resources
 
@@ -235,9 +248,9 @@ Measured on an Apple M machine (Docker Desktop, ClamAV 1.4.6, Trivy 0.76.2):
 
 | Problem | Solution |
 |---|---|
-| `HTTP 403 … Socket-Proxy verweigert` (socket proxy refused) | Set `ALLOW_EXPORT: 1` and `IMAGES: 1` on the `socket-proxy`, pull the current proxy image |
-| `clamd ist beim Start abgestürzt` (clamd crashed on start) | Not enough RAM, at least ~2 GB free |
-| Test message fails | The error text is shown under Einstellungen next to the channel; for SMTP check port/encryption (587 = STARTTLS, 465 = SSL) |
+| `HTTP 403 … refused by the socket proxy` | Set `ALLOW_EXPORT: 1` and `IMAGES: 1` on the `socket-proxy`, pull the current proxy image |
+| `clamd crashed on start` | Not enough RAM, at least ~2 GB free |
+| Test message fails | The error text is shown under Settings next to the channel; for SMTP check port/encryption (587 = STARTTLS, 465 = SSL) |
 | ClamAV false positive | Add the signature to `CLAMAV_IGNORE_SIGNATURES` (shown in the message and the dashboard) |
 | Docker socket is somewhere else (e.g. rootless) | Adjust the path in the `volumes:` of the socket proxy |
 

@@ -9,6 +9,7 @@ import subprocess
 from dataclasses import dataclass, field
 
 from .config import Config
+from .i18n import tr
 from .models import KIND_SECRET, KIND_VULN, Finding
 from .util import short_id
 
@@ -61,18 +62,18 @@ class Trivy:
         cmd.append(short_id(image_id))
 
         env = dict(os.environ, TMPDIR=self.cfg.tmp_dir)
-        log.debug("Starte: %s", " ".join(cmd))
+        log.debug("Running: %s", " ".join(cmd))
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=4 * 3600)
         except subprocess.TimeoutExpired:
-            raise TrivyError("Trivy-Scan hat das Zeitlimit überschritten") from None
+            raise TrivyError(tr("Trivy-Scan hat das Zeitlimit überschritten", "Trivy scan exceeded the time limit")) from None
         if proc.returncode != 0:
             tail = "\n".join(proc.stderr.strip().splitlines()[-5:])
-            raise TrivyError(f"Trivy beendet mit Code {proc.returncode}: {tail}")
+            raise TrivyError(tr("Trivy beendet mit Code", "Trivy exited with code") + f" {proc.returncode}: {tail}")
         try:
             data = json.loads(proc.stdout)
         except json.JSONDecodeError as exc:
-            raise TrivyError(f"Trivy-Ausgabe ist kein gültiges JSON: {exc}") from None
+            raise TrivyError(tr("Trivy-Ausgabe ist kein gültiges JSON", "Trivy output is not valid JSON") + f": {exc}") from None
         return parse_report(data)
 
 

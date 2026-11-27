@@ -62,7 +62,7 @@ class KEV:
         except FileNotFoundError:
             pass
         except (OSError, ValueError) as exc:
-            log.warning("KEV-Cache unlesbar: %s", exc)
+            log.warning("KEV cache unreadable: %s", exc)
 
     @staticmethod
     def _extract(data: dict) -> frozenset[str]:
@@ -86,16 +86,16 @@ class KEV:
                     data = _http_json(url)
                     ids = self._extract(data)
                     if not ids:
-                        raise ValueError("leerer Katalog")
+                        raise ValueError("empty catalog")
                     tmp = self.cache_path + ".tmp"
                     with open(tmp, "w", encoding="utf-8") as fh:
                         json.dump(data, fh)
                     os.replace(tmp, self.cache_path)
                     self._ids = ids
-                    log.info("KEV-Katalog aktualisiert: %d aktiv ausgenutzte CVEs", len(ids))
+                    log.info("KEV catalog updated: %d actively exploited CVEs", len(ids))
                     return
                 except (OSError, ValueError, urllib.error.URLError) as exc:
-                    log.warning("KEV-Download von %s fehlgeschlagen: %s", url, exc)
+                    log.warning("KEV download from %s failed: %s", url, exc)
 
     def contains(self, cve_id: str) -> bool:
         return cve_id in self._ids

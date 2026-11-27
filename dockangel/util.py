@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 
+from .i18n import tr
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -30,7 +32,12 @@ def fmt_local(value: str | None) -> str:
     dt = parse_iso(value)
     if dt is None:
         return "–"
-    return dt.astimezone().strftime("%d.%m.%Y %H:%M")
+    return dt.astimezone().strftime(tr("%d.%m.%Y %H:%M", "%Y-%m-%d %H:%M"))
+
+
+def fmt_short(dt: datetime | None) -> str:
+    """Tag und Uhrzeit ohne Jahr, z. B. für den nächsten Tagesscan."""
+    return dt.strftime(tr("%d.%m. %H:%M", "%b %d, %H:%M")) if dt else "–"
 
 
 def short_id(image_or_container_id: str | None) -> str:
@@ -40,7 +47,7 @@ def short_id(image_or_container_id: str | None) -> str:
 
 
 def fmt_int(n: int) -> str:
-    return f"{n:,}".replace(",", ".")
+    return tr(f"{n:,}".replace(",", "."), f"{n:,}")
 
 
 def fmt_bytes(n: int) -> str:
@@ -48,7 +55,7 @@ def fmt_bytes(n: int) -> str:
     for unit in ("B", "KB", "MB", "GB"):
         if size < 1024 or unit == "GB":
             text = f"{size:.0f}" if unit == "B" else f"{size:.1f}"
-            return f"{text.replace('.', ',')} {unit}"
+            return f"{tr(text.replace('.', ','), text)} {unit}"
         size /= 1024
     return f"{n} B"
 
@@ -60,9 +67,10 @@ def short_error(exc: BaseException) -> str:
     if code:
         text = f"HTTP {code} {getattr(response, 'reason', '') or ''}".strip()
         if code == 403:
-            text += " – vom Socket-Proxy verweigert (ALLOW_EXPORT=1 / IMAGES=1 gesetzt?)"
+            text += tr(" – vom Socket-Proxy verweigert (ALLOW_EXPORT=1 / IMAGES=1 gesetzt?)",
+                       " – refused by the socket proxy (ALLOW_EXPORT=1 / IMAGES=1 set?)")
         elif code == 404:
-            text += " – Container existiert nicht mehr"
+            text += tr(" – Container existiert nicht mehr", " – container no longer exists")
         return text
     lines = str(exc).strip().splitlines()
     return (lines[0] if lines else exc.__class__.__name__)[:300]
@@ -80,7 +88,7 @@ def group_label(project: str, names: list[str]) -> str:
     """ZimaOS benennt importierte Apps mit zufälligen Projektnamen (custom__xyz) – dann den App-Namen
     aus den Containernamen ableiten (doory-api, doory-db, … -> doory)."""
     if not project:
-        return "ohne Compose-Projekt"
+        return tr("ohne Compose-Projekt", "no Compose project")
     if not project.startswith("custom__") or not names:
         return project
     names = sorted(names)

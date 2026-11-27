@@ -14,6 +14,13 @@ from dockangel import notify, web  # noqa: E402
 from dockangel.config import Config, ConfigError  # noqa: E402
 from dockangel.models import ContainerInfo, Finding, MalwareHit, MalwareResult  # noqa: E402
 from dockangel.state import State  # noqa: E402
+from dockangel import i18n  # noqa: E402
+
+
+def setUpModule():
+    # Diese Tests prüfen die deutschen Texte; Englisch wird in test_i18n getestet
+    i18n.set_language("de")
+
 
 TOKEN = "t" * 32
 IMG = "sha256:" + "a" * 64
@@ -142,7 +149,7 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(data["totals"]["containers"], 2)
         self.assertEqual(data["totals"]["malware_infected"], 1)
         self.assertEqual(data["containers"][0]["group"], "doory")
-        self.assertEqual(data["notifications"], ["E-Mail"])
+        self.assertEqual(data["notifications"], ["smtp"])
 
     def test_container_and_findings(self):
         err, data = self.call("get_container", name="doory-api")

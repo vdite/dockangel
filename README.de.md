@@ -13,9 +13,12 @@ Selbst gehosteter Sicherheits-Wächter für deine Docker-Apps, angelehnt an Tool
 - **Vorher/Nachher bei Updates:** „durch das Update: +3 neu, −9 behoben“.
 - **Benachrichtigungen per Pushover und/oder E-Mail (SMTP)**, eingerichtet direkt im Dashboard, mit Testnachricht. Malware-Funde gehen bei Pushover mit hoher Priorität raus.
 - **Dashboard** mit Übersicht pro Compose-Projekt, Detailseite je Container, Filtern (ab High, nur mit Fix, KEV) und Einstellungsseite.
+- **Risiko pro Container akzeptieren:** Für Altlasten, die sich nicht ohne Bruch aktualisieren lassen, meldet DockAngel dann nur noch Malware und neu aktiv ausgenutzte Lücken und lässt sie aus den Summen heraus.
 - **KI-Assistent (MCP):** Claude Code & Co. können die Ergebnisse direkt abfragen und mit dir bewerten.
 
 > ClamAV allein findet keine Schwachstellen, nur Malware-Signaturen. Deshalb ist für die CVEs Trivy dabei.
+
+> **Sprache:** Dashboard, Benachrichtigungen und Kommandozeile gibt es auf Deutsch und Englisch (`LANGUAGE=de` oder `en`). Log-Meldungen sind immer Englisch.
 
 ## So sieht es aus
 
@@ -50,7 +53,7 @@ Der Malware-Scan liest das Dateisystem des Containers per `docker export` als St
 
 ## Installation
 
-Das fertige Image für amd64 und arm64 liegt unter `ghcr.io/vdite/dockangel:latest`. Es wird jeden Montag neu gebaut, damit Sicherheitsupdates der Basis-Images ankommen. Für Versionen gibt es zusätzlich Tags wie `0.1.3`.
+Das fertige Image für amd64 und arm64 liegt unter `ghcr.io/vdite/dockangel:latest`. Es wird jeden Montag neu gebaut, damit Sicherheitsupdates der Basis-Images ankommen. Für Versionen gibt es zusätzlich Tags wie `0.1.4`.
 
 In allen Varianten gilt: **ein eigenes Dashboard-Passwort setzen.** Mit dem Platzhalter `CHANGE-ME` aus den Vorlagen startet DockAngel absichtlich nicht.
 
@@ -58,7 +61,7 @@ Beim ersten Start lädt DockAngel die Trivy-Datenbank (~1,8 GB) und die ClamAV-S
 
 ### ZimaOS / CasaOS
 
-1. [`zimaos.docker-compose.yml`](zimaos.docker-compose.yml) herunterladen und `DASHBOARD_PASSWORD` ändern. Optional auch `DASHBOARD_URL` (für Links in Benachrichtigungen) und den Port `8091` anpassen.
+1. [`zimaos.docker-compose.yml`](zimaos.docker-compose.yml) herunterladen, `DASHBOARD_PASSWORD` ändern und `LANGUAGE: de` setzen. Optional auch `DASHBOARD_URL` (für Links in Benachrichtigungen) und den Port `8091` anpassen.
 2. App Store → *Benutzerdefinierte App* → **Import** → Datei auswählen → installieren.
 3. `http://<zimaos>:8091` öffnen, Benutzer `admin`, dann unter **Einstellungen** Pushover und/oder E-Mail eintragen.
 
@@ -67,7 +70,7 @@ Die Datei berücksichtigt die Eigenheiten des ZimaOS-Imports: feste Werte statt 
 ### Portainer
 
 1. *Stacks* → *Add stack* → Name `dockangel` → Inhalt von [`portainer-stack.yml`](portainer-stack.yml) in den Web editor.
-2. Darunter bei *Environment variables* → *Advanced mode* den Inhalt von [`portainer.env.example`](portainer.env.example) einfügen und anpassen (`NAME=Wert`-Zeilen, ohne Einrückung). Mindestens `DASHBOARD_PASSWORD` ändern. Die ausgefüllte Fassung enthält dein Passwort, sie gehört nicht ins Git.
+2. Darunter bei *Environment variables* → *Advanced mode* den Inhalt von [`portainer.env.example`](portainer.env.example) einfügen und anpassen (`NAME=Wert`-Zeilen, ohne Einrückung). Mindestens `DASHBOARD_PASSWORD` ändern, für Deutsch `LANGUAGE=de`. Die ausgefüllte Fassung enthält dein Passwort, sie gehört nicht ins Git.
 3. *Deploy the stack*. Dashboard: `http://<server>:8091`.
 4. Im Dashboard unter **Einstellungen** Pushover und/oder E-Mail eintragen → **Speichern & Testnachricht senden**.
 
@@ -126,7 +129,7 @@ So sieht eine Auswertung in Claude Code aus, mit den Daten, die es per MCP vom S
 
 | Werkzeug | Zweck |
 |---|---|
-| `get_overview` | Status und alle Container mit Zählern, Basis-OS, letzten Scans |
+| `get_overview` | Status und alle Container mit Zählern, Basis-OS, Risiko-Akzeptanz, letzten Scans |
 | `get_container` | Details, Malware-Scans mit Funden, wichtigste Lücken, Aktivität |
 | `list_findings` | Funde eines Containers, filterbar (Schweregrad, nur mit Fix, KEV, Art) |
 | `find_vulnerability` | Welche Container von einer CVE oder einem Paket betroffen sind |
@@ -151,6 +154,15 @@ Paketnamen, Dateipfade und Titel stammen aus den gescannten Images. Ein manipuli
 **„Relevant“** heißt: Schweregrad ≥ `NOTIFY_MIN_SEVERITY` (Standard HIGH), oder aktiv ausgenutzt (KEV), oder ein bekanntes Schadpaket. Gemeldet wird ein Fund genau dann, wenn er neu relevant wird. Das kann ein neues Image sein, eine neu veröffentlichte CVE, eine Hochstufung oder eine Aufnahme in den KEV-Katalog.
 
 Mehrere Updates kurz hintereinander (z. B. Watchtower um 4 Uhr) werden zu einer Meldung gebündelt (`DEBOUNCE_SECONDS`).
+
+## Risiko akzeptieren (Altlasten)
+
+Manche Apps lassen sich nicht ohne Bruch aktualisieren oder bringen einen kompletten Browser mit Tausenden CVEs mit. Auf der Detailseite des Containers ändert **Risiko akzeptieren** (optional mit Begründung) zwei Dinge für diesen Container:
+
+- Gemeldet werden nur noch Malware, bekannte Schadpakete und **neu** aktiv ausgenutzte Lücken (KEV), nicht mehr jede neue CVE.
+- In den Summen der Übersicht zählt er nicht mit und ist mit ✋ markiert. Seine Funde bleiben sichtbar.
+
+**Wieder normal melden** auf derselben Seite macht das rückgängig. Die Einstellung liegt in DockAngel, an der App selbst ändert sich nichts.
 
 ## Steuerung per Label
 
@@ -191,6 +203,7 @@ Alle Optionen mit Erklärung stehen in [`.env.example`](.env.example). Die wicht
 
 | Variable | Standard | Bedeutung |
 |---|---|---|
+| `LANGUAGE` | `en`¹ | Sprache von Dashboard, Benachrichtigungen und Kommandozeile: `de` oder `en` |
 | `NOTIFY_MIN_SEVERITY` | `HIGH` | Meldeschwelle |
 | `NOTIFY_ONLY_FIXABLE` | `false` | nur Lücken mit verfügbarem Fix melden |
 | `VULN_SCAN_TIMES` | `03:30` | Uhrzeit(en) des Tagesscans |
@@ -200,6 +213,8 @@ Alle Optionen mit Erklärung stehen in [`.env.example`](.env.example). Die wicht
 | `CLAMAV_IGNORE_SIGNATURES` / `CLAMAV_IGNORE_PATHS` | – | Fehlalarme ausblenden (`*` erlaubt) |
 | `TRIVY_SCANNERS` | `vuln` | `vuln,secret` findet zusätzlich eingebaute Schlüssel |
 | `OSV_MALWARE_CHECK` | `true` | Schadpaket-Abgleich (sendet Paketnamen an api.osv.dev) |
+
+¹ Ohne `LANGUAGE` starten neue Installationen auf Englisch; Installationen von vor 0.1.4 bleiben auf Deutsch.
 
 ## Ressourcen
 

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 from .config import Config
+from .i18n import tr
 from .models import ContainerReport, Finding
 from .util import fmt_bytes, fmt_int, short_id
 
@@ -33,19 +34,19 @@ def _code(text: str) -> str:
 def counts_line(counts: dict) -> str:
     parts = [f"{counts[s]} {label}" for s, label in SEV_LABEL if counts.get(s)]
     if not parts:
-        return "🛡️ Keine bekannten Schwachstellen"
+        return "🛡️ " + tr("Keine bekannten Schwachstellen", "No known vulnerabilities")
     extra = []
     if counts.get("fixable"):
-        extra.append(f"{counts['fixable']} mit Fix")
+        extra.append(f"{counts['fixable']} " + tr("mit Fix", "fixable"))
     if counts.get("kev"):
-        extra.append(f"{counts['kev']} aktiv ausgenutzt")
+        extra.append(f"{counts['kev']} " + tr("aktiv ausgenutzt", "actively exploited"))
     return "🛡️ " + " · ".join(parts) + (f" ({', '.join(extra)})" if extra else "")
 
 
 def finding_line(f: Finding) -> str:
     icon = SEV_ICON.get(f.severity, "⚪")
     kev = " ⚡KEV" if f.kev else ""
-    fix = f" → {_md(f.fixed)}" if f.fixed else " (noch kein Fix)"
+    fix = f" → {_md(f.fixed)}" if f.fixed else tr(" (noch kein Fix)", " (no fix yet)")
     return f"• {icon} {_md(f.vuln_id)}{kev} · {_md(f.pkg)} {_md(f.installed)}{fix}"
 
 
@@ -54,23 +55,25 @@ def _malware_lines(rep: ContainerReport) -> list[str]:
     lines = []
     if m is not None:
         if m.status == "infected":
-            lines.append(f"🦠 **ClamAV: {len(m.active_hits)} Fund(e)!**")
+            lines.append(f"🦠 **ClamAV: {len(m.active_hits)} " + tr("Fund(e)!", "finding(s)!") + "**")
             for hit in m.active_hits[:8]:
                 lines.append(f"  • {_code(hit.path)} → {_md(hit.signature)}")
             if len(m.active_hits) > 8:
-                lines.append(f"  • … und {len(m.active_hits) - 8} weitere")
+                lines.append(f"  • … " + tr("und", "and") + f" {len(m.active_hits) - 8} " + tr("weitere", "more"))
         elif m.status == "error":
-            lines.append(f"⚠️ Malware-Scan fehlgeschlagen: {_md(m.error)}")
+            lines.append("⚠️ " + tr("Malware-Scan fehlgeschlagen", "Malware scan failed") + f": {_md(m.error)}")
         else:
             sig = m.db_version.split("/")[1] if m.db_version.count("/") >= 1 else ""
-            text = f"🦠 ClamAV: ✅ keine Funde – {fmt_int(m.files)} Dateien, {fmt_bytes(m.bytes)}"
+            text = (f"🦠 ClamAV: ✅ " + tr("keine Funde", "no findings") + f" – {fmt_int(m.files)} "
+                    + tr("Dateien", "files") + f", {fmt_bytes(m.bytes)}")
             if sig:
-                text += f" (Signaturen {sig})"
+                text += " (" + tr("Signaturen", "signatures") + f" {sig})"
             if m.skipped:
-                text += f", {fmt_int(m.skipped)} zu groß/übersprungen"
+                text += f", {fmt_int(m.skipped)} " + tr("zu groß/übersprungen", "too large/skipped")
             lines.append(text)
     if rep.malicious_pkgs:
-        lines.append(f"☠️ **{len(rep.malicious_pkgs)} bekannte(s) Schadpaket(e):**")
+        lines.append(f"☠️ **{len(rep.malicious_pkgs)} "
+                     + tr("bekannte(s) Schadpaket(e):", "known malicious package(s):") + "**")
         for f in rep.malicious_pkgs[:8]:
             lines.append(f"  • {_md(f.pkg)} {_md(f.installed)} – {_md(f.vuln_id)} ({_code(f.target)})")
     return lines
@@ -86,16 +89,21 @@ def _section(rep: ContainerReport, cfg: Config, budget: list[int]) -> list[str]:
     if rep.counts is not None:
         lines.append(counts_line(rep.counts))
         if rep.reason == "updated" and (rep.new_total or rep.resolved_total):
-            lines.append(f"↳ durch das Update: +{rep.new_total} neu, −{rep.resolved_total} behoben")
+            lines.append("↳ " + tr(f"durch das Update: +{rep.new_total} neu, −{rep.resolved_total} behoben",
+                                   f"this update: +{rep.new_total} new, −{rep.resolved_total} fixed"))
     if rep.eosl:
-        lines.append(f"⚠️ Basis-OS {_md(rep.os)} bekommt keine Sicherheitsupdates mehr")
+        lines.append("⚠️ " + tr(f"Basis-OS {_md(rep.os)} bekommt keine Sicherheitsupdates mehr",
+                                f"Base OS {_md(rep.os)} no longer receives security updates"))
+    if rep.risk_accepted:
+        lines.append("✋ " + tr("Risiko akzeptiert: gemeldet werden nur Malware und aktiv ausgenutzte Lücken",
+                                "Risk accepted: only malware and actively exploited vulnerabilities are reported"))
     if rep.new_relevant and rep.reason != "initial":
-        lines.append("Neu und relevant:")
+        lines.append(tr("Neu und relevant:", "New and relevant:"))
         shown = rep.new_relevant[:max(budget[0], 1)]
         budget[0] -= len(shown)
         lines += [finding_line(f) for f in shown]
         if len(rep.new_relevant) > len(shown):
-            lines.append(f"• … und {len(rep.new_relevant) - len(shown)} weitere")
+            lines.append("• … " + tr("und", "and") + f" {len(rep.new_relevant) - len(shown)} " + tr("weitere", "more"))
     for err in rep.errors:
         lines.append(f"⚠️ {_md(err)}")
     if cfg.dashboard_url:
@@ -112,16 +120,17 @@ def _initial_body(reports: list[ContainerReport], cfg: Config) -> list[str]:
                 total[s] += r.counts.get(s, 0)
             kev += r.counts.get("kev", 0)
     scanned = [r for r in reports if r.malware and r.malware.status != "error"]
-    lines = [f"Erfasst: {len(reports)} Container"]
-    lines.append(counts_line({**total, "kev": kev}) + " (Summe)")
+    lines = [tr("Erfasst", "Monitored") + f": {len(reports)} Container"]
+    lines.append(counts_line({**total, "kev": kev}) + tr(" (Summe)", " (total)"))
     if scanned:
         clean = sum(1 for r in scanned if r.malware.status == "clean")
-        lines.append(f"🦠 Malware-Scan: {clean} von {len(scanned)} Containern sauber")
+        lines.append("🦠 " + tr(f"Malware-Scan: {clean} von {len(scanned)} Containern sauber",
+                                f"Malware scan: {clean} of {len(scanned)} containers clean"))
     worst = sorted((r for r in reports if r.counts and (r.counts["CRITICAL"] or r.counts["HIGH"])),
                    key=lambda r: (-r.counts["kev"], -r.counts["CRITICAL"], -r.counts["HIGH"]))
     if worst:
         lines.append("")
-        lines.append("Die meisten kritischen Lücken:")
+        lines.append(tr("Die meisten kritischen Lücken:", "Most critical vulnerabilities:"))
         for r in worst[:cfg.notify_max_items]:
             lines.append(f"• {_md(r.name)}: " + counts_line(r.counts).removeprefix("🛡️ "))
     flagged = [r for r in reports if r.infected or r.errors or (r.malware and r.malware.status == "error")]
@@ -130,7 +139,7 @@ def _initial_body(reports: list[ContainerReport], cfg: Config) -> list[str]:
         lines += _section(r, cfg, [cfg.notify_max_items])
     if cfg.dashboard_url:
         lines.append("")
-        lines.append(f"[Zum Dashboard]({cfg.dashboard_url})")
+        lines.append("[" + tr("Zum Dashboard", "Open dashboard") + f"]({cfg.dashboard_url})")
     return lines
 
 
@@ -156,23 +165,28 @@ def build(kind: str, reports: list[ContainerReport], cfg: Config) -> Message | N
         level = "success"
 
     if infected:
-        title = "🚨 Malware gefunden: " + ", ".join(r.name for r in infected)
+        title = "🚨 " + tr("Malware gefunden", "Malware found") + ": " + ", ".join(r.name for r in infected)
     elif kind == "initial":
-        title = f"🛡️ DockAngel aktiv – {len(reports)} Container geprüft"
+        title = "🛡️ " + tr(f"DockAngel aktiv – {len(reports)} Container geprüft",
+                           f"DockAngel active – {len(reports)} containers checked")
     elif kind == "update":
         if len(reports) == 1:
             r = reports[0]
-            title = (f"🔄 Update geprüft: {r.name}" if r.reason == "updated" else f"🆕 Neuer Container geprüft: {r.name}")
+            title = ("🔄 " + tr("Update geprüft", "Update checked") + f": {r.name}" if r.reason == "updated"
+                     else "🆕 " + tr("Neuer Container geprüft", "New container checked") + f": {r.name}")
         else:
-            title = f"🔄 {len(reports)} Container geprüft (Updates/neu)"
+            title = "🔄 " + tr(f"{len(reports)} Container geprüft (Updates/neu)",
+                               f"{len(reports)} containers checked (updates/new)")
     elif kind == "daily":
         n = sum(len(r.new_relevant) for r in reports)
         if n:
-            title = f"🛡️ Tagesscan: {n} neue relevante Schwachstelle(n) in {len(relevant)} Container(n)"
+            title = "🛡️ " + tr(f"Tagesscan: {n} neue relevante Schwachstelle(n) in {len(relevant)} Container(n)",
+                               f"Daily scan: {n} new relevant vulnerabilit{'y' if n == 1 else 'ies'} "
+                               f"in {len(relevant)} container(s)")
         else:
-            title = "🛡️ Tagesscan: Probleme beim Scannen"
+            title = "🛡️ " + tr("Tagesscan: Probleme beim Scannen", "Daily scan: problems while scanning")
     else:
-        title = f"🔎 Scan abgeschlossen: {len(reports)} Container"
+        title = "🔎 " + tr("Scan abgeschlossen", "Scan finished") + f": {len(reports)} Container"
 
     if kind == "initial":
         lines = _initial_body(reports, cfg)
@@ -191,5 +205,6 @@ def build(kind: str, reports: list[ContainerReport], cfg: Config) -> Message | N
 
     body = "\n".join(lines)
     if len(body) > MAX_BODY:
-        body = body[:MAX_BODY].rsplit("\n", 1)[0] + "\n… (gekürzt – Details im Dashboard)"
+        body = body[:MAX_BODY].rsplit("\n", 1)[0] + "\n… " + tr("(gekürzt – Details im Dashboard)",
+                                                                 "(truncated – details in the dashboard)")
     return Message(title=title, body=body, level=level)

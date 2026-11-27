@@ -6,6 +6,12 @@ os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="dgtest"))
 
 from dockangel.models import Finding  # noqa: E402
 from dockangel.web import fix_cell, group_label, is_os_target  # noqa: E402
+from dockangel import i18n  # noqa: E402
+
+
+def setUpModule():
+    # Diese Tests prüfen die deutschen Texte; Englisch wird in test_i18n getestet
+    i18n.set_language("de")
 
 
 class GroupLabelTests(unittest.TestCase):

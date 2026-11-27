@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from . import report
 from .clamav import ClamAV, ClamAVError
 from .config import SEV_RANK, Config
+from .i18n import tr
 from .dockerapi import DockerAPI
 from .intel import KEV, OSVMalware
 from .models import KIND_MALICIOUS_PKG, ContainerInfo, ContainerReport, Finding, MalwareResult
@@ -50,7 +51,7 @@ class Engine:
         self.osv = osv
         self.notifier = notifier
         self.queue: queue.Queue[Job] = queue.Queue()
-        self.status = "startet"
+        self.status = tr("startet", "starting")
         self.next_daily: datetime | None = None
 
     # ----------------------------------------------------------------- Jobs
@@ -76,7 +77,7 @@ class Engine:
         return out
 
     def run(self, stop: threading.Event) -> None:
-        self.status = "bereit"
+        self.status = tr("bereit", "ready")
         while not stop.is_set():
             try:
                 job = self.queue.get(timeout=1)
@@ -84,17 +85,17 @@ class Engine:
                 continue
             if job.kind == "reconcile" and job.debounce and self.cfg.debounce_seconds:
                 # Watchtower & Co. aktualisieren oft mehrere Container direkt nacheinander
-                self.status = "Änderung erkannt, warte auf weitere ..."
+                self.status = tr("Änderung erkannt, warte auf weitere ...", "change detected, waiting for more ...")
                 if stop.wait(self.cfg.debounce_seconds):
                     break
             for j in self._coalesce([job] + self._drain()):
                 if stop.is_set():
                     break
                 self._run(j)
-            self.status = "bereit"
+            self.status = tr("bereit", "ready")
 
     def _run(self, job: Job) -> None:
-        log.debug("Starte Job %s", job.kind)
+        log.debug("Starting job %s", job.kind)
         try:
             if job.kind == "reconcile":
                 self._reconcile()
@@ -103,11 +104,12 @@ class Engine:
             elif job.kind == "manual":
                 self._manual(job)
         except Exception as exc:  # noqa: BLE001 - Worker darf nicht sterben
-            log.exception("Job %s fehlgeschlagen", job.kind)
-            self.state.log(None, "error", f"Job {job.kind} fehlgeschlagen: {exc}")
+            log.exception("Job %s failed", job.kind)
+            self.state.log(None, "error", tr(f"Job {job.kind} fehlgeschlagen", f"Job {job.kind} failed") + f": {exc}")
             if self.cfg.notify_errors:
                 self.notifier.send(report.Message(
-                    title=f"⚠️ DockAngel: {job.kind} fehlgeschlagen", body=str(exc)[:1500], level="failure"))
+                    title="⚠️ DockAngel: " + tr(f"{job.kind} fehlgeschlagen", f"{job.kind} failed"),
+                    body=str(exc)[:1500], level="failure"))
 
     # ------------------------------------------------------------- Regeln
     def is_relevant(self, f: Finding) -> bool:
@@ -120,6 +122,13 @@ class Engine:
         if self.cfg.notify_only_fixable and not f.fixed:
             return False
         return True
+
+    def is_relevant_accepted(self, f: Finding) -> bool:
+        """Container mit akzeptiertem Risiko: nur Schadpakete und aktiv ausgenutzte Lücken melden."""
+        return f.kind == KIND_MALICIOUS_PKG or (f.kev and self.cfg.notify_kev)
+
+    def relevance(self, container: str):
+        return self.is_relevant_accepted if self.state.risk_accepted(container) is not None else self.is_relevant
 
     def _live(self) -> list[ContainerInfo]:
         out = []
@@ -155,21 +164,22 @@ class Engine:
 
     # ----------------------------------------------------------- Abläufe
     def _reconcile(self) -> list[ContainerInfo]:
-        self.status = "gleiche Container ab ..."
+        self.status = tr("gleiche Container ab ...", "checking containers ...")
         self.kev.refresh()
         live = self._live()
         changes, removed = self.state.sync_containers(live)
         for name in removed:
-            self.state.log(name, "info", "Container nicht mehr vorhanden")
+            self.state.log(name, "info", tr("Container nicht mehr vorhanden", "Container no longer exists"))
         initial = self.state.meta_get("initialized") is None
 
         items: list[tuple[ContainerInfo, str, str | None]] = []
         for ch in changes:
             if not initial:
                 if ch.kind == "updated":
-                    msg = f"Update erkannt: {short_id(ch.prev_image_id)} → {short_id(ch.container.image_id)}"
+                    msg = (tr("Update erkannt", "Update detected")
+                           + f": {short_id(ch.prev_image_id)} → {short_id(ch.container.image_id)}")
                 else:
-                    msg = "Neuer Container erkannt"
+                    msg = tr("Neuer Container erkannt", "New container detected")
                 self.state.log(ch.container.name, "info", msg)
                 log.info("%s: %s", ch.container.name, msg)
             items.append((ch.container, "initial" if initial else ch.kind, ch.prev_image_id))
@@ -183,7 +193,7 @@ class Engine:
             return live
         malware = {c.name for c, _, _ in items if self._needs_malware(c, initial)}
         if initial:
-            log.info("Erster Lauf: %d Container werden erfasst (Malware-Scan: %d)", len(items), len(malware))
+            log.info("First run: registering %d containers (malware scan: %d)", len(items), len(malware))
         reports = self._process(items, malware, vuln_max_age=RETRY_FAILED_SECONDS)
         if initial:
             self.state.meta_set("initialized", now_iso())
@@ -192,8 +202,8 @@ class Engine:
         return live
 
     def _daily(self) -> None:
-        self.status = "Tagesscan ..."
-        log.info("Tagesscan startet")
+        self.status = tr("Tagesscan ...", "daily scan ...")
+        log.info("Daily scan starting")
         self.kev.refresh()
         live = self._reconcile()
         malware: set[str] = set()
@@ -210,7 +220,7 @@ class Engine:
         self.state.meta_set("last_daily", now_iso())
         self.notifier.send(report.build("daily", reports, self.cfg))
         self.state.prune()
-        log.info("Tagesscan fertig")
+        log.info("Daily scan finished")
 
     def _manual(self, job: Job) -> None:
         live = self._reconcile()
@@ -218,7 +228,7 @@ class Engine:
         selected = [c for c in live if not wanted or c.name in wanted]
         missing = wanted - {c.name for c in selected}
         if missing:
-            log.warning("Manueller Scan: unbekannte Container %s", ", ".join(sorted(missing)))
+            log.warning("Manual scan: unknown containers %s", ", ".join(sorted(missing)))
         if not selected:
             return
         malware = {c.name for c in selected} if job.malware else set()
@@ -242,16 +252,18 @@ class Engine:
         reports = []
         for c, reason, prev in items:
             rep = ContainerReport(name=c.name, image_ref=c.image_ref, image_id=c.image_id,
-                                  reason=reason, prev_image_id=prev)
+                                  reason=reason, prev_image_id=prev,
+                                  risk_accepted=self.state.risk_accepted(c.name) is not None)
             scan = self.state.image_scan(c.image_id)
             if c.image_id in errors:
-                rep.errors.append(f"CVE-Scan fehlgeschlagen: {errors[c.image_id]}")
+                rep.errors.append(tr("CVE-Scan fehlgeschlagen", "CVE scan failed") + f": {errors[c.image_id]}")
             if scan is not None and scan["scanned_at"]:
                 rep.counts = self.state.counts(c.image_id)
                 rep.os = scan["os"] or ""
                 rep.eosl = bool(scan["eosl"])
                 if c.image_id not in errors:
-                    diff = self.state.update_baseline(c.name, self.state.findings(c.image_id), self.is_relevant)
+                    diff = self.state.update_baseline(c.name, self.state.findings(c.image_id),
+                                                      self.relevance(c.name))
                     rep.new_relevant = [f for f in diff.new_relevant if f.kind != KIND_MALICIOUS_PKG]
                     rep.malicious_pkgs = [f for f in diff.new_relevant if f.kind == KIND_MALICIOUS_PKG]
                     rep.new_total, rep.resolved_total = diff.new_total, diff.resolved_total
@@ -265,7 +277,7 @@ class Engine:
                     for rep, c in targets:
                         rep.malware = self._malware_scan(c, rep.reason)
             except ClamAVError as exc:
-                log.error("ClamAV nicht verfügbar: %s", exc)
+                log.error("ClamAV not available: %s", exc)
                 for rep, c in targets:
                     if rep.malware is None:
                         rep.malware = MalwareResult(status="error", error=str(exc))
@@ -277,10 +289,13 @@ class Engine:
                 if rep.infected:
                     try:
                         self.docker.stop(c.id)
-                        rep.action = "Container wurde gestoppt (MALWARE_ACTION=stop)"
-                        self.state.log(c.name, "error", "Container wegen Malware-Fund gestoppt")
+                        rep.action = tr("Container wurde gestoppt (MALWARE_ACTION=stop)",
+                                        "Container was stopped (MALWARE_ACTION=stop)")
+                        self.state.log(c.name, "error", tr("Container wegen Malware-Fund gestoppt",
+                                                           "Container stopped because of a malware finding"))
                     except Exception as exc:  # noqa: BLE001
-                        rep.action = f"Stoppen fehlgeschlagen ({exc}) – ALLOW_STOP=1 im Socket-Proxy gesetzt?"
+                        rep.action = tr(f"Stoppen fehlgeschlagen ({exc}) – ALLOW_STOP=1 im Socket-Proxy gesetzt?",
+                                        f"Stopping failed ({exc}) – ALLOW_STOP=1 set on the socket proxy?")
         return reports
 
     def _vuln_scan(self, c: ContainerInfo, max_age: float) -> str | None:
@@ -288,56 +303,56 @@ class Engine:
         age = age_seconds(scan["scanned_at"]) if scan else None
         if age is not None and age < max_age:
             return None
-        self.status = f"CVE-Scan: {c.name}"
-        log.info("CVE-Scan von %s (%s) ...", c.name, c.image_ref)
+        self.status = tr("CVE-Scan", "CVE scan") + f": {c.name}"
+        log.info("CVE scan of %s (%s) ...", c.name, c.image_ref)
         try:
             result = self.trivy.scan(c.image_id)
         except TrivyError as exc:
-            log.error("CVE-Scan von %s fehlgeschlagen: %s", c.name, exc)
+            log.error("CVE scan of %s failed: %s", c.name, exc)
             self.state.save_image_scan_error(c.image_id, c.image_ref, str(exc))
-            self.state.log(c.name, "error", f"CVE-Scan fehlgeschlagen: {exc}")
+            self.state.log(c.name, "error", tr("CVE-Scan fehlgeschlagen", "CVE scan failed") + f": {exc}")
             return str(exc)
         for f in result.findings:
             f.kev = self.kev.contains(f.vuln_id)
         try:
             malicious = self.osv.check(result.packages)
         except Exception as exc:  # noqa: BLE001 - OSV ist ein Zusatz, kein Grund zum Abbruch
-            log.warning("OSV-Abgleich auf Schadpakete fehlgeschlagen: %s", exc)
+            log.warning("OSV malicious package check failed: %s", exc)
             malicious = [f for f in self.state.findings(c.image_id) if f.kind == KIND_MALICIOUS_PKG]
         for f in malicious:
-            log.warning("Schadpaket in %s: %s %s (%s)", c.name, f.pkg, f.installed, f.vuln_id)
+            log.warning("Malicious package in %s: %s %s (%s)", c.name, f.pkg, f.installed, f.vuln_id)
         self.state.save_image_scan(c.image_id, c.image_ref, result.os, result.eosl, result.findings + malicious)
         counts = self.state.counts(c.image_id)
         summary = report.counts_line(counts).removeprefix("🛡️ ")
         if counts["malicious"]:
-            summary += f", {counts['malicious']} Schadpaket(e)!"
+            summary += f", {counts['malicious']} " + tr("Schadpaket(e)!", "malicious package(s)!")
         self.state.log(c.name, "warning" if counts["malicious"] or counts["CRITICAL"] else "info",
-                       f"CVE-Scan: {summary}")
+                       tr("CVE-Scan", "CVE scan") + f": {summary}")
         return None
 
     def _malware_scan(self, c: ContainerInfo, reason: str) -> MalwareResult:
-        self.status = f"Malware-Scan: {c.name}"
-        log.info("Malware-Scan von %s ...", c.name)
+        self.status = tr("Malware-Scan", "Malware scan") + f": {c.name}"
+        log.info("Malware scan of %s ...", c.name)
         started = now_iso()
 
         def progress(n: int) -> None:
-            self.status = f"Malware-Scan: {c.name} ({fmt_int(n)} Dateien)"
+            self.status = tr("Malware-Scan", "Malware scan") + f": {c.name} ({fmt_int(n)} " + tr("Dateien", "files") + ")"
 
         try:
             result = self.clam.scan_tar(self.docker.export(c.id), progress=progress)
         except Exception as exc:  # noqa: BLE001
-            result = MalwareResult(status="error", error=f"Container-Dateisystem nicht lesbar: {short_error(exc)}")
+            result = MalwareResult(status="error", error=tr("Container-Dateisystem nicht lesbar",
+                                                            "Container filesystem not readable") + f": {short_error(exc)}")
         self.state.add_malware_scan(c, reason, started, result)
         if result.status == "infected":
             hits = ", ".join(f"{h.path} ({h.signature})" for h in result.active_hits[:5])
-            self.state.log(c.name, "error", f"MALWARE gefunden: {hits}")
+            self.state.log(c.name, "error", tr("MALWARE gefunden", "MALWARE found") + f": {hits}")
         elif result.status == "error":
-            self.state.log(c.name, "error", f"Malware-Scan fehlgeschlagen: {result.error}")
+            self.state.log(c.name, "error", tr("Malware-Scan fehlgeschlagen", "Malware scan failed") + f": {result.error}")
         else:
-            self.state.log(c.name, "info", f"Malware-Scan sauber ({fmt_int(result.files)} Dateien, "
-                                           f"{result.duration:.0f} s)")
-        log.info("Malware-Scan von %s: %s (%s Dateien, %.0f s)", c.name, result.status,
-                 fmt_int(result.files), result.duration)
+            self.state.log(c.name, "info", tr("Malware-Scan sauber", "Malware scan clean")
+                           + f" ({fmt_int(result.files)} " + tr("Dateien", "files") + f", {result.duration:.0f} s)")
+        log.info("Malware scan of %s: %s (%d files, %.0f s)", c.name, result.status, result.files, result.duration)
         return result
 
 
@@ -359,7 +374,7 @@ def scheduler(engine: Engine, cfg: Config, state: State, stop: threading.Event) 
     engine.submit(Job("reconcile", debounce=False, reason="start"))
     last_daily = age_seconds(state.meta_get("last_daily"))
     if state.meta_get("initialized") and (last_daily is None or last_daily > 26 * 3600):
-        log.info("Letzter Tagesscan ist zu lange her – wird nachgeholt")
+        log.info("Last daily scan is too long ago – catching up")
         engine.submit(Job("daily"))
     engine.next_daily = next_daily_run(cfg.vuln_scan_times, datetime.now())
     next_reconcile = time.monotonic() + cfg.reconcile_minutes * 60

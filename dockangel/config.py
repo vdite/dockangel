@@ -7,6 +7,8 @@ import re
 import shlex
 from dataclasses import dataclass
 
+from . import i18n
+
 SEVERITIES = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
 SEV_RANK = {s: i for i, s in enumerate(SEVERITIES)}
 
@@ -33,7 +35,7 @@ def _bool(name: str, default: bool) -> bool:
         return True
     if value in ("0", "false", "no", "off", "nein"):
         return False
-    raise ConfigError(f"{name} muss true oder false sein, ist aber {value!r}")
+    raise ConfigError(f"{name} must be true or false, but is {value!r}")
 
 
 def _int(name: str, default: int, minimum: int | None = None) -> int:
@@ -43,9 +45,9 @@ def _int(name: str, default: int, minimum: int | None = None) -> int:
     try:
         number = int(value.strip())
     except ValueError:
-        raise ConfigError(f"{name} muss eine ganze Zahl sein, ist aber {value!r}") from None
+        raise ConfigError(f"{name} must be an integer, but is {value!r}") from None
     if minimum is not None and number < minimum:
-        raise ConfigError(f"{name} muss mindestens {minimum} sein, ist aber {number}")
+        raise ConfigError(f"{name} must be at least {minimum}, but is {number}")
     return number
 
 
@@ -57,7 +59,7 @@ def _list(name: str, default: str = "") -> tuple[str, ...]:
 def _choice(name: str, default: str, choices: tuple[str, ...]) -> str:
     value = _str(name, default).lower()
     if value not in choices:
-        raise ConfigError(f"{name} muss einer von {', '.join(choices)} sein, ist aber {value!r}")
+        raise ConfigError(f"{name} must be one of {', '.join(choices)}, but is {value!r}")
     return value
 
 
@@ -104,6 +106,7 @@ class Config:
     dashboard_password: str
     dashboard_url: str
     mcp_token: str
+    language: str  # "" = automatisch (siehe i18n.resolve)
 
     log_level: str
 
@@ -132,25 +135,30 @@ class Config:
         times = _list("VULN_SCAN_TIMES", "03:30")
         for t in times:
             if not _TIME_RE.match(t):
-                raise ConfigError(f"VULN_SCAN_TIMES: {t!r} ist keine Uhrzeit im Format HH:MM")
+                raise ConfigError(f"VULN_SCAN_TIMES: {t!r} is not a time in the format HH:MM")
         times = tuple(sorted({f"{int(t.split(':')[0]):02d}:{t.split(':')[1]}" for t in times}))
 
         min_sev = _str("NOTIFY_MIN_SEVERITY", "HIGH").upper()
         if min_sev not in SEV_RANK:
-            raise ConfigError(f"NOTIFY_MIN_SEVERITY muss einer von {', '.join(SEVERITIES)} sein")
+            raise ConfigError(f"NOTIFY_MIN_SEVERITY must be one of {', '.join(SEVERITIES)}")
 
         password = _str("DASHBOARD_PASSWORD")
         if password.lower() in PLACEHOLDER_PASSWORDS:
-            raise ConfigError("DASHBOARD_PASSWORD ist noch der Platzhalter – bitte ein eigenes Passwort eintragen")
+            raise ConfigError("DASHBOARD_PASSWORD is still the placeholder – please set your own password")
 
         mcp_token = _str("MCP_TOKEN")
         if mcp_token and len(mcp_token) < 24:
-            raise ConfigError("MCP_TOKEN muss mindestens 24 Zeichen lang sein (z. B. openssl rand -hex 32)")
+            raise ConfigError("MCP_TOKEN must be at least 24 characters long (e.g. openssl rand -hex 32)")
+
+        try:
+            language = i18n.parse(_str("LANGUAGE"))
+        except ValueError:
+            raise ConfigError(f"LANGUAGE must be one of {', '.join(i18n.LANGUAGES)}") from None
 
         scanners = _str("TRIVY_SCANNERS", "vuln").lower().replace(" ", "")
         for s in scanners.split(","):
             if s not in ("vuln", "secret"):
-                raise ConfigError("TRIVY_SCANNERS darf nur 'vuln' und/oder 'secret' enthalten")
+                raise ConfigError("TRIVY_SCANNERS may only contain 'vuln' and/or 'secret'")
 
         return cls(
             data_dir=_str("DATA_DIR", "/data"),
@@ -189,5 +197,6 @@ class Config:
             dashboard_password=password,
             dashboard_url=_str("DASHBOARD_URL").rstrip("/"),
             mcp_token=mcp_token,
+            language=language,
             log_level=_str("LOG_LEVEL", "INFO").upper(),
         )

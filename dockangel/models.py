@@ -104,6 +104,7 @@ class ContainerReport:
     malware: MalwareResult | None = None
     errors: list[str] = field(default_factory=list)
     action: str = ""
+    risk_accepted: bool = False  # nur Malware/Schadpakete/KEV werden gemeldet
 
     @property
     def infected(self) -> bool:

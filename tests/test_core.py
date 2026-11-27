@@ -19,6 +19,13 @@ from dockangel.engine import Engine, next_daily_run  # noqa: E402
 from dockangel.models import ContainerInfo, ContainerReport, Finding, MalwareHit, MalwareResult  # noqa: E402
 from dockangel.state import State  # noqa: E402
 from dockangel.trivy import parse_report  # noqa: E402
+from dockangel import i18n  # noqa: E402
+
+
+def setUpModule():
+    # Diese Tests prüfen die deutschen Texte; Englisch wird in test_i18n getestet
+    i18n.set_language("de")
+
 
 TRIVY_SAMPLE = {
     "Metadata": {"OS": {"Family": "debian", "Name": "10.13", "EOSL": True}},
