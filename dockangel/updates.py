@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 from . import __version__
 from .models import KIND_MALICIOUS_PKG, ContainerInfo, Finding, MalwareResult
-from .registry import ImageRef, Registry, RegistryError, parse_ref, same_repository
+from .registry import ImageRef, Registry, RegistryError, ResolvedImage, parse_ref, same_repository
 from .util import age_seconds, now_iso
 
 log = logging.getLogger(__name__)
@@ -125,6 +125,22 @@ class UpdateChecker:
                 continue
         return "", ""
 
+    def _is_running(self, ref: ImageRef, img: ResolvedImage, image_id: str, local: set[str]) -> bool:
+        """Ist das Image hinter dem Tag für unsere Plattform dasselbe, das schon läuft?
+
+        Multi-Arch-Tags zeigen auf eine Image-Liste (Index). Die bekommt einen neuen Digest, sobald irgendeine
+        Plattform neu gebaut wird, auch wenn sich das Image für diesen Server nicht geändert hat.
+        """
+        if img.config_digest == image_id or img.manifest_digest in local:
+            return True  # klassischer Image-Store: Image-ID = Config-Digest
+        for digest in local:  # containerd-Image-Store: alte Liste nachschlagen, solange die Registry sie hat
+            try:
+                if self.registry.platform_digest(ref, digest, self._arch()) == img.manifest_digest:
+                    return True
+            except RegistryError:
+                continue
+        return False
+
     def candidates_for(self, c: ContainerInfo) -> list[Candidate]:
         ref = parse_ref(c.image_ref)
         if ref is None:
@@ -153,13 +169,17 @@ class UpdateChecker:
             log.debug("Update check %s: %s", ref, exc)
             remote = ""
         if remote and remote not in local:
-            version = ""
+            resolved = None
             try:
-                version = self.registry.resolve(ref, remote, self._arch()).labels.get(VERSION_LABEL, "")
+                resolved = self.registry.resolve(ref, remote, self._arch())
             except RegistryError as exc:
                 log.debug("Update check %s: %s", ref, exc)
-            out.append(Candidate(c.name, "digest", str(ref), remote,
-                                 version if version != label_version else "", current, False, ""))
+            if resolved is not None and self._is_running(ref, resolved, c.image_id, local):
+                log.debug("Update check %s: only the image list changed, same image for this platform", ref)
+            else:
+                version = resolved.labels.get(VERSION_LABEL, "") if resolved is not None else ""
+                out.append(Candidate(c.name, "digest", str(ref), remote,
+                                     version if version != label_version else "", current, False, ""))
 
         # B) Neuere Release auf GitHub
         repo = github_repo(labels.get(SOURCE_LABEL))

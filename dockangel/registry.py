@@ -201,17 +201,28 @@ class Registry:
             raise RegistryError(f"{ref}: manifest digest mismatch")
         return media_type or data.get("mediaType", ""), raw, data
 
+    @staticmethod
+    def _platform_entry(ref: ImageRef, index: dict, arch: str) -> str:
+        candidates = [m for m in index.get("manifests") or []
+                      if (m.get("platform") or {}).get("os") == "linux"
+                      and (m.get("platform") or {}).get("architecture") == arch]
+        if not candidates:
+            raise RegistryError(f"{ref}: no image for linux/{arch}")
+        return candidates[0]["digest"]
+
+    def platform_digest(self, ref: ImageRef, digest: str, arch: str) -> str:
+        """Manifest-Digest für linux/<arch> hinter ``digest`` (Index oder schon das Manifest)."""
+        media_type, _, data = self._manifest(ref, digest)
+        if media_type in INDEX_TYPES or "manifests" in data:
+            return self._platform_entry(ref, data, arch)
+        return digest
+
     def resolve(self, ref: ImageRef, digest: str, arch: str) -> ResolvedImage:
         """Index -> Manifest für linux/<arch> -> Config. ``digest`` pinnt das geprüfte Image."""
         media_type, raw, data = self._manifest(ref, digest)
         manifest_digest = digest
         if media_type in INDEX_TYPES or "manifests" in data:
-            candidates = [m for m in data.get("manifests") or []
-                          if (m.get("platform") or {}).get("os") == "linux"
-                          and (m.get("platform") or {}).get("architecture") == arch]
-            if not candidates:
-                raise RegistryError(f"{ref}: no image for linux/{arch}")
-            manifest_digest = candidates[0]["digest"]
+            manifest_digest = self._platform_entry(ref, data, arch)
             media_type, raw, data = self._manifest(ref, manifest_digest)
         if not data.get("layers") or "config" not in data:
             raise RegistryError(f"{ref}: unsupported manifest ({media_type})")

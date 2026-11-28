@@ -233,6 +233,36 @@ class CandidateTests(unittest.TestCase):
         [cand] = self.checker.candidates_for(c)
         self.assertEqual((cand.kind, cand.ref, cand.version), ("digest", "postgres:16-alpine", "16.11"))
 
+    def _republished(self, index: str) -> str:
+        """Dieselbe Image-Liste mit geänderter fremder Plattform: neuer Index-Digest, gleiches amd64-Image."""
+        media_type, raw = self.reg.manifests[index]
+        data = json.loads(raw)
+        data["manifests"][1]["digest"] = "sha256:" + "e" * 64
+        other = json.dumps(data).encode()
+        self.reg.manifests[sha(other)] = (media_type, other)
+        return sha(other)
+
+    def test_republished_image_list_is_no_update(self):
+        current = self.reg.add_image("library/alpine", "3.22", [b"alpine 3.22.8"])
+        old_index = self._republished(current)
+        config = self.reg.resolve(parse_ref("alpine:3.22"), current, "amd64").config_digest
+        # Klassischer Image-Store: Image-ID = Config-Digest
+        self.docker.images[config] = {"Config": {"Labels": {}}, "RepoDigests": [f"alpine@{old_index}"]}
+        c = ContainerInfo("4", "doorway", "alpine:3.22", config, "running")
+        self.assertEqual(self.checker.candidates_for(c), [])
+        # containerd-Image-Store: Image-ID = Index-Digest, Abgleich über die alte Liste
+        self.docker.images[old_index] = {"Config": {"Labels": {}}, "RepoDigests": [f"alpine@{old_index}"]}
+        c = ContainerInfo("5", "doorway", "alpine:3.22", old_index, "running")
+        self.assertEqual(self.checker.candidates_for(c), [])
+
+    def test_rebuilt_image_behind_same_tag_is_an_update(self):
+        old = self.reg.add_image("library/alpine", "3.22", [b"old build"])
+        new = self.reg.add_image("library/alpine", "3.22", [b"new build"])
+        self.docker.images[old] = {"Config": {"Labels": {}}, "RepoDigests": [f"alpine@{old}"]}
+        c = ContainerInfo("6", "doorway", "alpine:3.22", old, "running")
+        [cand] = self.checker.candidates_for(c)
+        self.assertEqual((cand.kind, cand.digest), ("digest", new))
+
     def test_local_image_is_never_looked_up(self):
         c = ContainerInfo("3", "creator-crm", "creator-crm:test", "local", "running")
         self.assertEqual(self.checker.candidates_for(c), [])
