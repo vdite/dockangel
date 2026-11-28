@@ -4,16 +4,16 @@
 
 [English](README.md) · **Deutsch**
 
-Selbst gehosteter Sicherheits-Wächter für deine Docker-Apps, angelehnt an Tools wie aikido.dev:
+Selbst gehosteter Sicherheits-Wächter für deine Docker-Apps, angelehnt an Tools wie aikido.dev. Er prüft täglich deine laufenden Container und neue Images, bevor du sie einspielst:
 
 - **Schwachstellen (CVEs):** Scannt täglich alle Images deiner laufenden Container mit [Trivy](https://github.com/aquasecurity/trivy) und meldet nur, was **neu** relevant geworden ist (kein tägliches Wiederholen alter Funde).
-- **Malware bei Updates:** Sobald ein Container ein neues Image bekommt (Watchtower, `docker compose pull && up -d`, neue App), wird sein komplettes Dateisystem mit **ClamAV** gescannt.
+- **Updates vorab prüfen:** DockAngel bemerkt neue Images (gleiches Tag mit neuem Image oder neuere GitHub-Release) und zeigt sie in der Übersicht an. **Neues Image prüfen** lädt das Image in einen temporären Ordner, scannt es mit Trivy und ClamAV, vergleicht es mit der laufenden Version und löscht es wieder, bevor du aktualisierst. In Docker landet nichts.
+- **Malware bei Updates:** Neue Images scannt **ClamAV** komplett: auf Wunsch schon vor dem Update (oder automatisch mit `UPDATE_AUTO_SCAN=true`), sonst sobald der Container das neue Image bekommt (Watchtower, `docker compose pull && up -d`, neue App).
 - **Bekannte Schadpakete:** Installierte npm-/PyPI-/RubyGems-/crates-/NuGet-Pakete werden mit der [OSV](https://osv.dev)-Datenbank bekannter Schadpakete (`MAL-…`) abgeglichen. Das deckt Supply-Chain-Angriffe ab, die ClamAV meist nicht erkennt.
 - **Priorisierung:** Lücken, die laut [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) aktiv ausgenutzt werden, werden hervorgehoben und immer gemeldet. Images mit Basis-OS ohne Sicherheitsupdates (End of Life) werden markiert.
 - **Vorher/Nachher bei Updates:** „durch das Update: +3 neu, −9 behoben“.
 - **Benachrichtigungen per Pushover und/oder E-Mail (SMTP)**, eingerichtet direkt im Dashboard, mit Testnachricht. Malware-Funde gehen bei Pushover mit hoher Priorität raus.
 - **Dashboard** mit Übersicht pro Compose-Projekt, Detailseite je Container, Filtern (ab High, nur mit Fix, KEV) und Einstellungsseite.
-- **Updates vorab prüfen:** DockAngel bemerkt neue Images (gleiches Tag mit neuem Image oder neuere GitHub-Release) und prüft sie auf Knopfdruck mit Trivy und ClamAV, bevor du aktualisierst.
 - **Risiko pro Container akzeptieren:** Für Altlasten, die sich nicht ohne Bruch aktualisieren lassen, meldet DockAngel dann nur noch Malware und neu aktiv ausgenutzte Lücken und lässt sie aus den Summen heraus.
 - **KI-Assistent (MCP):** Claude Code & Co. können die Ergebnisse direkt abfragen und mit dir bewerten.
 
@@ -30,6 +30,10 @@ Selbst gehosteter Sicherheits-Wächter für deine Docker-Apps, angelehnt an Tool
 **Container-Detail:** Malware-Scans mit Umfang und Signaturen, darunter alle Lücken mit Paket, installierter und behobener Version, filterbar nach Schweregrad, Fix und KEV.
 
 ![DockAngel-Detailseite eines Containers mit Malware-Scan und Schwachstellenliste](assets/screenshots/container.png)
+
+**Update-Prüfung:** Für einen Container mit Version 1.3.1 hat DockAngel die 1.3.2 gefunden. **Neues Image prüfen** hat sie vor dem Update gescannt: ClamAV sauber, 3 Lücken behoben, keine neue.
+
+![DockAngel-Update-Karte: neue Version gefunden und vor dem Einspielen geprüft](assets/screenshots/update.png)
 
 ## Aufbau
 

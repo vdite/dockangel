@@ -4,16 +4,16 @@
 
 **English** · [Deutsch](README.de.md)
 
-Self-hosted security guard for your Docker apps, inspired by tools like aikido.dev:
+Self-hosted security guard for your Docker apps, inspired by tools like aikido.dev. It checks your running containers every day, and new images before you install them:
 
 - **Vulnerabilities (CVEs):** Scans the images of all running containers daily with [Trivy](https://github.com/aquasecurity/trivy) and only reports what has **newly** become relevant (no daily repetition of old findings).
-- **Malware on updates:** As soon as a container gets a new image (Watchtower, `docker compose pull && up -d`, a new app), its complete filesystem is scanned with **ClamAV**.
+- **Check updates before installing:** DockAngel notices new images (same tag with a new image, or a newer GitHub release) and shows them in the overview. **Check new image** downloads the image into a temporary folder, scans it with Trivy and ClamAV, compares it with the running version and deletes it again, before you update. Nothing ends up in Docker.
+- **Malware on updates:** New images are scanned completely with **ClamAV**: on demand before you update (or automatically with `UPDATE_AUTO_SCAN=true`), otherwise as soon as the container gets the new image (Watchtower, `docker compose pull && up -d`, a new app).
 - **Known malicious packages:** Installed npm/PyPI/RubyGems/crates/NuGet packages are checked against the [OSV](https://osv.dev) database of known malicious packages (`MAL-…`). This covers supply-chain attacks that ClamAV usually misses.
 - **Prioritization:** Vulnerabilities that are actively exploited according to [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) are highlighted and always reported. Images whose base OS no longer receives security updates (end of life) are flagged.
 - **Before/after on updates:** "this update: +3 new, −9 fixed".
 - **Notifications via Pushover and/or email (SMTP)**, set up directly in the dashboard, with a test message. Malware findings are sent with high priority on Pushover.
 - **Dashboard** with an overview per Compose project, a detail page per container, filters (High and above, fixable only, KEV) and a settings page.
-- **Check updates before installing:** DockAngel notices new images (same tag with a new image, or a newer GitHub release) and checks them with Trivy and ClamAV on demand, before you update.
 - **Accept risk per container:** for legacy apps that cannot be updated without breaking, DockAngel then only reports malware and newly actively exploited vulnerabilities, and leaves them out of the totals.
 - **AI assistant (MCP):** Claude Code and other assistants can query the results directly and help you assess them.
 
@@ -30,6 +30,10 @@ Self-hosted security guard for your Docker apps, inspired by tools like aikido.d
 **Container detail:** malware scans with scope and signatures, followed by all vulnerabilities with package, installed and fixed version, filterable by severity, fix and KEV.
 
 ![DockAngel detail page of a container with malware scan and vulnerability list](assets/screenshots/container.png)
+
+**Update check:** DockAngel found version 1.3.2 for a container running 1.3.1. **Check new image** scanned it before the update: ClamAV clean, 3 vulnerabilities fixed, none new.
+
+![DockAngel update card: a new version was found and checked before installing](assets/screenshots/update-en.png)
 
 ## Architecture
 
