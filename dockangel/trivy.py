@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 from dataclasses import dataclass, field
+from datetime import timezone
 
 from .config import Config
 from .i18n import tr
 from .models import KIND_SECRET, KIND_VULN, Finding
-from .util import short_id
+from .util import parse_iso, short_id
 
 log = logging.getLogger(__name__)
 
@@ -25,7 +27,7 @@ class TrivyReport:
     os: str = ""
     eosl: bool = False
     findings: list[Finding] = field(default_factory=list)
-    # (Trivy-Ergebnistyp, Paketname, Version, Fundort) – für den OSV-Abgleich auf Schadpakete
+    # (Trivy-Ergebnistyp, Paketname, Version, Fundort) – für den OSV-Abgleich
     packages: list[tuple[str, str, str, str]] = field(default_factory=list)
 
 
@@ -39,6 +41,21 @@ class Trivy:
             return out.stdout.strip().splitlines()[0] if out.stdout.strip() else "?"
         except (OSError, subprocess.SubprocessError):
             return "?"
+
+    def db_info(self) -> dict | None:
+        """Stand der Schwachstellen-Datenbank aus dem Cache (ohne Trivy aufzurufen).
+
+        Trivy lädt sie vor einem Scan selbst neu, sobald ``NextUpdate`` erreicht ist.
+        """
+        try:
+            with open(os.path.join(self.cfg.trivy_cache_dir, "db", "metadata.json"), encoding="utf-8") as fh:
+                meta = json.load(fh)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(meta, dict):
+            return None
+        return {"updated_at": _iso(meta.get("UpdatedAt")), "next_update": _iso(meta.get("NextUpdate")),
+                "downloaded_at": _iso(meta.get("DownloadedAt"))}
 
     def scan(self, image_id: str) -> TrivyReport:
         # Kurze Image-ID statt Tag: das Tag kann inzwischen auf ein anderes Image zeigen
@@ -59,7 +76,7 @@ class Trivy:
             "--scanners", self.cfg.trivy_scanners,
             "--timeout", self.cfg.trivy_timeout,
         ]
-        if self.cfg.osv_malware_check:
+        if self.cfg.osv_malware_check or self.cfg.osv_vuln_check:
             cmd.append("--list-all-pkgs")
         if self.cfg.trivy_ignore_unfixed:
             cmd.append("--ignore-unfixed")
@@ -80,6 +97,14 @@ class Trivy:
         except json.JSONDecodeError as exc:
             raise TrivyError(tr("Trivy-Ausgabe ist kein gültiges JSON", "Trivy output is not valid JSON") + f": {exc}") from None
         return parse_report(data)
+
+
+def _iso(value) -> str | None:
+    """Trivy-Zeitstempel (Nanosekunden, Z) -> ISO mit Sekunden, wie im Rest von DockAngel."""
+    dt = parse_iso(re.sub(r"(\.\d{6})\d+", r"\1", str(value or "")).replace("Z", "+00:00"))
+    if dt is None or dt.year < 2000:  # Go-Nullwert 0001-01-01
+        return None
+    return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
 def parse_report(data: dict) -> TrivyReport:

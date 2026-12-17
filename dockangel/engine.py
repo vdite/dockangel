@@ -12,14 +12,14 @@ import queue
 import shutil
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from . import report
 from .clamav import ClamAV, ClamAVError
 from .config import SEV_RANK, Config
 from .i18n import tr
 from .dockerapi import DockerAPI
-from .intel import KEV, OSVMalware
+from .intel import KEV, OSV, is_osv_vuln
 from .models import KIND_MALICIOUS_PKG, ContainerInfo, ContainerReport, Finding, MalwareResult
 from .notify import Notifier
 from .registry import Registry, RegistryError, parse_ref
@@ -31,6 +31,7 @@ from .util import age_seconds, falsy, fmt_int, now_iso, short_error, short_id
 log = logging.getLogger(__name__)
 
 RETRY_FAILED_SECONDS = 6 * 3600
+TRIVY_DB_STALE_SECONDS = 72 * 3600  # Trivy baut alle 6 h, lädt nach 24 h neu: älter = etwas hakt
 PRECHECK_MAX_AGE = 14 * 86400
 UPDATE_CHECK_INTERVAL = 20 * 3600
 
@@ -48,7 +49,7 @@ class Job:
 
 class Engine:
     def __init__(self, cfg: Config, state: State, docker: DockerAPI, trivy: Trivy, clam: ClamAV,
-                 kev: KEV, osv: OSVMalware, notifier: Notifier, checker: UpdateChecker | None = None,
+                 kev: KEV, osv: OSV, notifier: Notifier, checker: UpdateChecker | None = None,
                  registry: Registry | None = None):
         self.cfg = cfg
         self.state = state
@@ -63,6 +64,28 @@ class Engine:
         self.queue: queue.Queue[Job] = queue.Queue()
         self.status = tr("startet", "starting")
         self.next_daily: datetime | None = None
+
+    # ------------------------------------------------------------ Datenbanken
+    def databases(self) -> dict:
+        """Stand der Datenbanken, gegen die geprüft wird (für Dashboard und MCP)."""
+        def mtime_iso(path: str) -> str | None:
+            try:
+                return datetime.fromtimestamp(os.path.getmtime(path), timezone.utc).isoformat(timespec="seconds")
+            except OSError:
+                return None
+
+        trivy = self.trivy.db_info()
+        if trivy is not None:
+            age = age_seconds(trivy["updated_at"])
+            trivy["stale"] = age is not None and age > TRIVY_DB_STALE_SECONDS
+        clam_age = self.clam.db_age_hours()
+        return {
+            "trivy": trivy,
+            "clamav": {"updated_at": (datetime.now(timezone.utc) - timedelta(hours=clam_age)).isoformat(timespec="seconds")
+                       if clam_age is not None else None},
+            "kev": {"entries": len(self.kev), "updated_at": mtime_iso(self.cfg.kev_cache)} if self.cfg.kev_enabled else None,
+            "osv": {"malicious_packages": self.osv.malware, "python_vulnerabilities": self.osv.vulns},
+        }
 
     # ----------------------------------------------------------------- Jobs
     def submit(self, job: Job) -> None:
@@ -335,16 +358,19 @@ class Engine:
             self.state.save_image_scan_error(c.image_id, c.image_ref, str(exc))
             self.state.log(c.name, "error", tr("CVE-Scan fehlgeschlagen", "CVE scan failed") + f": {exc}")
             return str(exc)
-        for f in result.findings:
-            f.kev = self.kev.contains(f.vuln_id)
         try:
-            malicious = self.osv.check(result.packages)
+            extra = self._osv(result)
         except Exception as exc:  # noqa: BLE001 - OSV ist ein Zusatz, kein Grund zum Abbruch
-            log.warning("OSV malicious package check failed: %s", exc)
-            malicious = [f for f in self.state.findings(c.image_id) if f.kind == KIND_MALICIOUS_PKG]
-        for f in malicious:
-            log.warning("Malicious package in %s: %s %s (%s)", c.name, f.pkg, f.installed, f.vuln_id)
-        self.state.save_image_scan(c.image_id, c.image_ref, result.os, result.eosl, result.findings + malicious)
+            log.warning("OSV check failed: %s", exc)
+            # Bisherige OSV-Funde behalten, sonst gelten sie als behoben und kommen morgen als "neu" zurück
+            extra = [f for f in self.state.findings(c.image_id) if f.kind == KIND_MALICIOUS_PKG or is_osv_vuln(f)]
+            extra = [f for f in extra if not any(f.vkey == t.vkey for t in result.findings)]
+        for f in result.findings + extra:
+            f.kev = self.kev.contains(f.vuln_id)
+        for f in extra:
+            if f.kind == KIND_MALICIOUS_PKG:
+                log.warning("Malicious package in %s: %s %s (%s)", c.name, f.pkg, f.installed, f.vuln_id)
+        self.state.save_image_scan(c.image_id, c.image_ref, result.os, result.eosl, result.findings + extra)
         counts = self.state.counts(c.image_id)
         summary = report.counts_line(counts).removeprefix("🛡️ ")
         if counts["malicious"]:
@@ -352,6 +378,10 @@ class Engine:
         self.state.log(c.name, "warning" if counts["malicious"] or counts["CRITICAL"] else "info",
                        tr("CVE-Scan", "CVE scan") + f": {summary}")
         return None
+
+    def _osv(self, result) -> list[Finding]:
+        """Schadpakete und Python-Lücken aus OSV, die Trivy nicht schon gefunden hat."""
+        return self.osv.check(result.packages, result.findings, include_unfixed=not self.cfg.trivy_ignore_unfixed)
 
     def _malware_scan(self, c: ContainerInfo, reason: str) -> MalwareResult:
         self.status = tr("Malware-Scan", "Malware scan") + f": {c.name}"
@@ -472,15 +502,15 @@ class Engine:
             self.registry.write_oci_layout(image, workdir)
             self.status = tr("CVE-Scan des neuen Images", "CVE scan of new image") + f": {name}"
             result = self.trivy.scan_layout(workdir)
-            for f in result.findings:
-                f.kev = self.kev.contains(f.vuln_id)
             try:
-                malicious = self.osv.check(result.packages)
+                extra = self._osv(result)
             except Exception as exc:  # noqa: BLE001
-                log.warning("OSV malicious package check failed: %s", exc)
-                malicious = []
+                log.warning("OSV check failed: %s", exc)
+                extra = []
+            for f in result.findings + extra:
+                f.kev = self.kev.contains(f.vuln_id)
             self.state.save_image_scan(candidate_key(cand.digest), cand.ref, result.os, result.eosl,
-                                       result.findings + malicious)
+                                       result.findings + extra)
             parts = []
             with self.clam.session():
                 for i, layer in enumerate(image.layers, 1):

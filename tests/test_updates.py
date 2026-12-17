@@ -367,6 +367,9 @@ class WebTests(unittest.TestCase):
 
             def submit(_self, job):
                 _self.jobs.append(job)
+
+            def databases(_self):
+                return {"trivy": None, "clamav": {"updated_at": None}, "kev": None, "osv": {"malicious_packages": True, "python_vulnerabilities": True}}
         self.engine = Engine_()
         self.app = web.Dashboard(self.cfg, self.state, self.engine, notify.Notifier(self.state, env={}))
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), web.make_handler(self.app, self.cfg))
@@ -393,6 +396,15 @@ class WebTests(unittest.TestCase):
         self.assertIn("Check running", self.app.container("app", {}).decode())
         self.assertEqual(self.post("/c/app/update-scan", digest=self.digest, csrf="x"), 403)
 
+
+    def test_check_now_button(self):
+        page = self.app.settings_page().decode()
+        self.assertIn('action="/settings/update-check"', page)
+        self.assertIn("Check now", page)
+        self.assertIn('id="databases"', page)
+        self.assertEqual(self.post("/settings/update-check"), 303)
+        self.assertEqual([j.kind for j in self.engine.jobs], ["update_check"])
+        self.assertEqual(self.post("/settings/update-check", csrf="x"), 403)
 
 class LayerTests(unittest.TestCase):
     def test_layer_chunks_and_merge(self):

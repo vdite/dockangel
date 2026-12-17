@@ -65,7 +65,7 @@ def cmd_run() -> int:
     from .clamav import ClamAV
     from .dockerapi import DockerAPI
     from .engine import Engine, Job, scheduler
-    from .intel import KEV, OSVMalware
+    from .intel import KEV, OSV
     from .notify import Notifier
     from .registry import Registry
     from .state import State
@@ -95,7 +95,7 @@ def cmd_run() -> int:
     registry = Registry()
     engine = Engine(
         cfg, state, docker_api, trivy, clam,
-        KEV(cfg.kev_cache, cfg.kev_enabled), OSVMalware(cfg.osv_malware_check), notifier,
+        KEV(cfg.kev_cache, cfg.kev_enabled), OSV(cfg.osv_malware_check, cfg.osv_vulns, cfg.osv_cache), notifier,
         checker=UpdateChecker(docker_api, registry, GitHub(state, cfg.github_token)), registry=registry,
     )
     from .i18n import language

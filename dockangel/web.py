@@ -17,12 +17,14 @@ from . import __version__
 from .config import SEV_RANK, Config
 from .engine import Engine, Job
 from .i18n import language, tr
+from .intel import is_osv_vuln
 from .mcp import MCPServer
+from .models import Finding
 from .notify import CHANNELS, SECRETS, SECURITY_MODES, Notifier, label
 from .report import update_title, update_verdict
 from .state import State
 from .updates import candidate_key, compare
-from .util import age_seconds, fmt_bytes, fmt_int, fmt_local, fmt_short, group_label, short_id
+from .util import age_seconds, fmt_age, fmt_bytes, fmt_int, fmt_local, fmt_short, group_label, short_id
 
 log = logging.getLogger(__name__)
 
@@ -111,7 +113,9 @@ form label.f{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var
 form label.on{padding:12px 14px 0;display:flex;gap:8px;align-items:center;font-weight:600}
 form.inline{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:0 14px 14px}
 form.inline input[type=text]{flex:1;min-width:220px}
-input[type=text],input[type=password],input[type=number],select{font:inherit;color:var(--fg);background:var(--bg);
+header .left{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center}
+form.search input{width:240px}
+input[type=search],input[type=text],input[type=password],input[type=number],select{font:inherit;color:var(--fg);background:var(--bg);
 border:1px solid var(--line);border-radius:8px;padding:7px 9px}
 .actions{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:20px}
 button{font:inherit;font-weight:600;padding:8px 14px;border-radius:8px;border:1px solid var(--accent);cursor:pointer;
@@ -179,12 +183,15 @@ def fix_cell(f, os_name: str) -> str:
     return f'<span class="muted plain" title="{e(explanation)}">{e(text)}</span>'
 
 
-def _page(title: str, body: str, status: str = "") -> bytes:
+def _page(title: str, body: str, status: str = "", query: str = "") -> bytes:
+    search = (f'<form class="search" method="get" action="/search" role="search">'
+              f'<input type="search" name="q" value="{e(query)}" placeholder="{e(tr("CVE oder Paket suchen", "Search CVE or package"))}" '
+              f'aria-label="{e(tr("CVE oder Paket suchen", "Search CVE or package"))}"></form>')
     return f"""<!doctype html>
 <html lang="{language()}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{e(title)}</title><style>{CSS}</style></head>
 <body><header><div class="left"><h1><a href="/">😇 DockAngel</a></h1>
-<nav><a href="/">{e(tr("Übersicht", "Overview"))}</a><a href="/settings">{e(tr("Einstellungen", "Settings"))}</a></nav></div>
+<nav><a href="/">{e(tr("Übersicht", "Overview"))}</a><a href="/settings">{e(tr("Einstellungen", "Settings"))}</a></nav>{search}</div>
 <div class="meta">{status}</div></header>
 <main>{body}</main></body></html>""".encode()
 
@@ -206,6 +213,10 @@ class Dashboard:
         parts.append(f"{e(tr('letzter Tagesscan', 'last daily scan'))}: {e(fmt_local(self.state.meta_get('last_daily')))}")
         if nd:
             parts.append(f"{e(tr('nächster', 'next'))}: {e(fmt_short(nd))}")
+        trivy = self.engine.databases()["trivy"]
+        if trivy and trivy["stale"]:
+            parts.append(f'<a class="lvl-error" href="/settings#databases">'
+                         f'{e(tr("Trivy-Datenbank", "Trivy database"))} {e(fmt_age(trivy["updated_at"]))}</a>')
         parts.append(f"v{__version__}")
         return " · ".join(parts)
 
@@ -237,6 +248,7 @@ class Dashboard:
                             for u in updates.get(c["name"], [])],
             })
         return {"status": self.engine.status, "language": language(), "last_daily": self.state.meta_get("last_daily"),
+                "databases": self.engine.databases(),
                 "next_daily": self.engine.next_daily.isoformat() if self.engine.next_daily else None,
                 "containers": out}
 
@@ -421,6 +433,7 @@ class Dashboard:
 </form>
 <div class="card"><h2>{e(tr("Was gemeldet wird", "What gets reported"))}</h2><div class="hint" style="padding-top:14px">{rules}</div></div>
 {self._updates_settings_card()}
+{self._databases_card()}
 {self._mcp_card()}""")
         return _page(tr("Einstellungen", "Settings") + " – DockAngel", "".join(out), self._status_line())
 
@@ -443,8 +456,58 @@ class Dashboard:
                         "this automatically."))
             if last:
                 body += " " + tr("Zuletzt geprüft", "Last checked") + f": {e(fmt_local(last))}."
-        return (f'<div class="card"><h2>{e(tr("Updates", "Updates"))}</h2>'
-                f'<div class="hint" style="padding-top:14px">{body}</div></div>')
+        card = (f'<div class="card"><h2>{e(tr("Updates", "Updates"))}</h2>'
+                f'<div class="hint" style="padding-top:14px">{body}</div>')
+        if self.cfg.update_check:
+            card += (f'<form class="inline" method="post" action="/settings/update-check">'
+                     f'<input type="hidden" name="csrf" value="{e(self.csrf)}">'
+                     f'<button class="sec" type="submit">{e(tr("Jetzt prüfen", "Check now"))}</button></form>')
+        return card + "</div>"
+
+    def request_update_check(self) -> None:
+        self.engine.submit(Job("update_check", reason="dashboard"))
+        self.state.log(None, "info", tr("Update-Prüfung von Hand angestoßen", "Update check started manually"))
+
+    def _databases_card(self) -> str:
+        db = self.engine.databases()
+        rows = []
+        trivy = db["trivy"]
+        if trivy is None:
+            text = e(tr("Noch nicht geladen. Trivy holt sie beim ersten CVE-Scan.",
+                        "Not loaded yet. Trivy fetches it with the first CVE scan."))
+        else:
+            text = (e(tr("Stand", "Built")) + f" {e(fmt_local(trivy['updated_at']))} ({e(fmt_age(trivy['updated_at']))}), "
+                    + e(tr("geladen", "downloaded")) + f" {e(fmt_local(trivy['downloaded_at']))}. "
+                    + e(tr("Trivy lädt vor einem Scan automatisch eine neue, sobald sie fällig ist, ab",
+                           "Trivy downloads a new one before a scan once it is due, from"))
+                    + f" {e(fmt_local(trivy['next_update']))}.")
+            if trivy["stale"]:
+                text = (f'<span class="badge b-bad">{e(tr("veraltet", "outdated"))}</span> ' + text + " "
+                        + e(tr("Schlägt der Download fehl? Das Protokoll des Containers zeigt den Grund.",
+                               "Is the download failing? The container log shows why.")))
+        rows.append((tr("Schwachstellen (Trivy)", "Vulnerabilities (Trivy)"), text))
+        clam = db["clamav"]["updated_at"]
+        rows.append((tr("Malware-Signaturen (ClamAV)", "Malware signatures (ClamAV)"),
+                     e(tr("Zuletzt aktualisiert", "Last updated") + f" {fmt_local(clam)} ({fmt_age(clam)}). "
+                       + tr("Vor jedem Malware-Scan, wenn älter als", "Before every malware scan if older than")
+                       + f" {self.cfg.clamav_db_max_age_hours} h.") if clam else
+                     e(tr("Noch nicht geladen.", "Not loaded yet."))))
+        if db["kev"] is not None:
+            kev = db["kev"]
+            rows.append((tr("Aktiv ausgenutzte Lücken (CISA KEV)", "Actively exploited (CISA KEV)"),
+                         e(f"{fmt_int(kev['entries'])} " + tr("Einträge", "entries") + ", "
+                           + tr("Stand", "as of") + f" {fmt_local(kev['updated_at'])} ({fmt_age(kev['updated_at'])}).")))
+        osv = db["osv"]
+        parts = []
+        if osv["malicious_packages"]:
+            parts.append(tr("bekannte Schadpakete", "known malicious packages"))
+        if osv["python_vulnerabilities"]:
+            parts.append(tr("Python-Lücken, die Trivy noch nicht kennt", "Python vulnerabilities Trivy does not know yet"))
+        rows.append(("OSV (api.osv.dev)", e(tr("Live-Abfrage bei jedem CVE-Scan", "Live query with every CVE scan")
+                                           + ": " + ", ".join(parts) + ".") if parts else e(tr("Aus.", "Off."))))
+        body = "".join(f"<tr><td>{e(k)}</td><td>{v}</td></tr>" for k, v in rows)
+        return (f'<div class="card" id="databases"><h2>{e(tr("Datenbanken", "Databases"))}</h2>'
+                f'<div class="scroll"><table>{body}</table></div></div>')
 
     def _mcp_card(self) -> str:
         if not self.cfg.mcp_token:
@@ -709,6 +772,8 @@ class Dashboard:
                 tags += f' <span class="badge b-bad">☠ {e(tr("Schadpaket", "malicious package"))}</span>'
             elif f.kind == "secret":
                 tags += ' <span class="badge b-warn">Secret</span>'
+            elif is_osv_vuln(f):
+                tags += (f' <span class="badge b-none" title="{e(tr("Aus der OSV-Datenbank, Trivy kennt sie noch nicht", "From the OSV database, not yet known to Trivy"))}">OSV</span>')
             # Bei OS-Paketen ist der Fundort immer "<image-id> (debian 13.8)" – das steht schon oben
             where = "" if is_os_target(f.target, os_name) else (
                 f'<br><span class="muted mono" title="{e(f.target)}">{e(f.target[:60])}</span>')
@@ -732,6 +797,45 @@ class Dashboard:
         activity = self._activity(self.state.activity(30, container=name))
         return _page(f"{name} – DockAngel", info + self._update_card(c) + self._risk_card(name) + malware + vulns + activity,
                      self._status_line())
+
+
+    def search(self, query: str) -> bytes:
+        query = query.strip()[:200]
+        title = tr("Suche", "Search")
+        if not query:
+            body = f'<div class="card"><div class="hint" style="padding-top:14px">{e(tr("CVE-, GHSA- oder PYSEC-Nummer (genau) oder einen Paketnamen (Teilwort) eingeben.", "Enter a CVE, GHSA or PYSEC number (exact) or a package name (partial)."))}</div></div>'
+            return _page(title + " – DockAngel", body, self._status_line())
+        rows, truncated = self.state.search_findings(query)
+        trows = []
+        for r in rows:
+            f = Finding(r["vuln_id"], r["pkg"], r["installed"] or "", r["fixed"] or "", r["severity"], r["title"] or "",
+                        r["url"] or "", r["target"] or "", r["status"] or "", r["kind"], bool(r["kev"]))
+            vid = e(f.vuln_id)
+            if f.url.startswith("https://"):
+                vid = f'<a href="{e(f.url)}" rel="noreferrer noopener" target="_blank">{vid}</a>'
+            if f.kev:
+                vid += ' <span class="badge b-bad">⚡ KEV</span>'
+            if f.kind == "malicious-pkg":
+                vid += f' <span class="badge b-bad">☠ {e(tr("Schadpaket", "malicious package"))}</span>'
+            trows.append(
+                f'<tr><td><a href="/c/{quote(r["name"])}">{e(r["name"])}</a><br><span class="muted mono">{e(r["image_ref"])}</span></td>'
+                f'<td><span class="pill {SEV_CLASS.get(f.severity, "unk")}">{e(f.severity)}</span></td>'
+                f'<td class="mono nowrap">{vid}</td><td><code>{e(f.pkg)}</code></td>'
+                f'<td class="mono">{e(f.installed)}</td><td class="mono">{fix_cell(f, r["os"] or "")}</td><td>{e(f.title)}</td></tr>')
+        containers = len({r["name"] for r in rows})
+        summary = (tr(f"{len(rows)} Treffer in {containers} Container(n)", f"{len(rows)} match(es) in {containers} container(s)")
+                   + (tr(", gekürzt", ", truncated") if truncated else ""))
+        heads = ("Container", tr("Schwere", "Severity"), "ID", tr("Paket", "Package"), tr("Installiert", "Installed"),
+                 tr("Fix in", "Fixed in"), tr("Titel", "Title"))
+        empty = tr("Nichts gefunden. Gesucht wird in den Funden der laufenden Container. Ist eine Lücke noch in "
+                   "keiner Datenbank, findet sie erst der nächste Scan.",
+                   "Nothing found. The search covers the findings of current containers. A vulnerability that is "
+                   "not in any database yet only shows up after the next scan.")
+        body = (f'<div class="card"><h2>{e(title)}: {e(query)}</h2><div class="hint" style="padding-top:14px">{e(summary)}</div>'
+                '<div class="scroll"><table><tr>' + "".join(f"<th>{e(h)}</th>" for h in heads) + "</tr>"
+                + ("".join(trows) or f'<tr><td colspan="7" class="muted">{e(empty)}</td></tr>')
+                + "</table></div></div>")
+        return _page(f"{title}: {query} – DockAngel", body, self._status_line(), query)
 
 
 def _same(given: str, expected: str) -> bool:
@@ -812,7 +916,14 @@ def make_handler(app: Dashboard, cfg: Config):
                                                      f"<p>{e(tr('Container unbekannt.', 'Unknown container.'))}</p>"))
                     return self._send(200, page)
                 if url.path in SETTINGS_PATHS:
-                    return self._send(200, app.settings_page())
+                    notices = ([("ok", e(tr("Update-Prüfung gestartet. Das Ergebnis steht nach ein bis zwei Minuten in "
+                                            "der Übersicht.",
+                                            "Update check started. The result shows up in the overview after a "
+                                            "minute or two.")))]
+                               if "update_check" in parse_qs(url.query) else [])
+                    return self._send(200, app.settings_page(notices=notices))
+                if url.path == "/search":
+                    return self._send(200, app.search((parse_qs(url.query).get("q") or [""])[0]))
                 if url.path == "/api/status":
                     return self._json(200, app.status_json())
             except Exception:  # noqa: BLE001
@@ -830,6 +941,8 @@ def make_handler(app: Dashboard, cfg: Config):
                 return None
             if url.path in SETTINGS_PATHS:
                 return self._post_settings()
+            if url.path == "/settings/update-check":
+                return self._post_update_check()
             if url.path.startswith("/c/") and url.path.endswith("/risk"):
                 return self._post_risk(unquote(url.path[3:-len("/risk")]))
             if url.path.startswith("/c/") and url.path.endswith("/update-scan"):
@@ -921,6 +1034,15 @@ def make_handler(app: Dashboard, cfg: Config):
                     else:
                         notices.append(("ok", f"{e(label(channel))}: {e(tr('Testnachricht gesendet.', 'test message sent.'))}"))
             return self._send(200, app.settings_page(notices=notices))
+
+        def _post_update_check(self):
+            form = self._read_form()
+            if form is None:
+                return None
+            if not cfg.update_check:
+                return self._send(404, text("Nicht gefunden", "Not found"), "text/plain; charset=utf-8")
+            app.request_update_check()
+            return self._redirect("/settings?update_check=1")
 
         def _post_update_scan(self, name: str):
             form = self._read_form()

@@ -35,6 +35,19 @@ def fmt_local(value: str | None) -> str:
     return dt.astimezone().strftime(tr("%d.%m.%Y %H:%M", "%Y-%m-%d %H:%M"))
 
 
+def fmt_age(value: str | None) -> str:
+    """Wie lange her, grob: "vor 5 Std." / "5 h ago", ab zwei Tagen in Tagen."""
+    age = age_seconds(value)
+    if age is None:
+        return "–"
+    hours = max(0, int(age // 3600))
+    if hours < 1:
+        return tr("vor weniger als 1 Std.", "less than 1 h ago")
+    if hours < 48:
+        return tr(f"vor {hours} Std.", f"{hours} h ago")
+    return tr(f"vor {hours // 24} Tagen", f"{hours // 24} days ago")
+
+
 def fmt_short(dt: datetime | None) -> str:
     """Tag und Uhrzeit ohne Jahr, z. B. für den nächsten Tagesscan."""
     return dt.strftime(tr("%d.%m. %H:%M", "%b %d, %H:%M")) if dt else "–"

@@ -81,6 +81,7 @@ class Config:
     trivy_extra_args: tuple[str, ...]
 
     osv_malware_check: bool
+    osv_vuln_check: bool
     kev_enabled: bool
 
     malware_on_update: bool
@@ -135,6 +136,15 @@ class Config:
     def kev_cache(self) -> str:
         return os.path.join(self.data_dir, "kev.json")
 
+    @property
+    def osv_cache(self) -> str:
+        return os.path.join(self.data_dir, "osv-vulns.json")
+
+    @property
+    def osv_vulns(self) -> bool:
+        """Python-Lücken aus OSV nur, wenn Trivy überhaupt nach Lücken sucht."""
+        return self.osv_vuln_check and "vuln" in self.trivy_scanners.split(",")
+
     @classmethod
     def from_env(cls) -> "Config":
         times = _list("VULN_SCAN_TIMES", "03:30")
@@ -180,6 +190,7 @@ class Config:
             trivy_ignore_unfixed=_bool("TRIVY_IGNORE_UNFIXED", False),
             trivy_extra_args=tuple(shlex.split(_str("TRIVY_EXTRA_ARGS", ""))),
             osv_malware_check=_bool("OSV_MALWARE_CHECK", True),
+            osv_vuln_check=_bool("OSV_VULN_CHECK", True),
             kev_enabled=_bool("KEV_ENABLED", True),
             malware_on_update=_bool("MALWARE_ON_UPDATE", True),
             malware_initial=_bool("MALWARE_INITIAL_SCAN", True),

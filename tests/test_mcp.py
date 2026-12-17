@@ -30,6 +30,9 @@ class FakeEngine:
     status = "bereit"
     next_daily = None
 
+    def databases(self):
+        return {"trivy": None, "clamav": {"updated_at": None}, "kev": None, "osv": {"malicious_packages": True, "python_vulnerabilities": True}}
+
     def __init__(self):
         self.jobs = []
 
@@ -179,6 +182,17 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(data["affected_containers"], ["doory-api", "doory-web"])
         err, data = self.call("find_vulnerability", query="openss")
         self.assertTrue(all(r["kev"] for r in data["results"]))
+
+    def test_search_page(self):
+        app = web.Dashboard(self.cfg, self.state, self.engine, self.notifier)
+        page = app.search("cve-2026-6653").decode()
+        self.assertIn("2 Treffer in 2 Container(n)", page)
+        self.assertIn('href="/c/doory-api"', page)
+        self.assertIn('value="cve-2026-6653"', page)  # Suchfeld behält die Eingabe
+        self.assertIn("Nichts gefunden", app.search("gibtsnicht_%").decode())
+        self.assertIn("Paketnamen", app.search("  ").decode())
+        self.assertNotIn("<script>", app.search("<script>").decode())
+        self.assertIn('action="/search"', app.overview().decode())
 
     def test_trigger_scan_and_activity(self):
         err, data = self.call("trigger_scan", containers=["doory-web"], malware=True)

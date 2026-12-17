@@ -288,6 +288,23 @@ class State:
                 (image_id, image_ref, error[:2000], now_iso()),
             )
 
+    def search_findings(self, query: str, limit: int = 200) -> tuple[list[sqlite3.Row], bool]:
+        """Funde aller aktuellen Container: ID exakt (auch PYSEC/GHSA hinter dem Link) oder Paketname als Teilwort."""
+        query = query.strip()
+        upper = query.upper()
+        if upper.startswith(("CVE-", "GHSA-", "MAL-", "GO-", "PYSEC-", "SECRET:")):
+            where, args = "(UPPER(f.vuln_id) = ? OR UPPER(f.url) LIKE ? ESCAPE '\\')", (
+                upper, "%/" + upper.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"))
+        else:
+            pattern = query.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            where, args = "LOWER(f.pkg) LIKE ? ESCAPE '\\'", (f"%{pattern}%",)
+        rows = self.rows(
+            "SELECT c.name, c.image_ref, s.os, f.vuln_id, f.pkg, f.installed, f.fixed, f.status, f.severity, f.kev, "
+            "f.title, f.url, f.target, f.kind FROM findings f JOIN containers c ON c.image_id = f.image_id "
+            "LEFT JOIN image_scans s ON s.image_id = f.image_id "
+            f"WHERE c.removed_at IS NULL AND {where} ORDER BY c.name, f.vuln_id LIMIT ?", args + (limit + 1,))
+        return rows[:limit], len(rows) > limit
+
     def findings(self, image_id: str) -> list[Finding]:
         out = []
         for r in self.rows("SELECT * FROM findings WHERE image_id = ?", (image_id,)):

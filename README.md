@@ -10,10 +10,11 @@ Self-hosted security guard for your Docker apps, inspired by tools like aikido.d
 - **Check updates before installing:** DockAngel notices new images (same tag with a new image, or a newer GitHub release) and shows them in the overview. **Check new image** downloads the image into a temporary folder, scans it with Trivy and ClamAV, compares it with the running version and deletes it again, before you update. Nothing ends up in Docker.
 - **Malware on updates:** New images are scanned completely with **ClamAV**: on demand before you update (or automatically with `UPDATE_AUTO_SCAN=true`), otherwise as soon as the container gets the new image (Watchtower, `docker compose pull && up -d`, a new app).
 - **Known malicious packages:** Installed npm/PyPI/RubyGems/crates/NuGet packages are checked against the [OSV](https://osv.dev) database of known malicious packages (`MAL-…`). This covers supply-chain attacks that ClamAV usually misses.
+- **Python vulnerabilities, earlier:** Python packages are also checked against the vulnerability data in OSV (PyPA advisories). New issues often appear there days before they reach the Trivy database, for example the [orjson vulnerabilities of December 2026](https://osv.dev/vulnerability/PYSEC-2026-4406). Duplicates are merged by CVE number.
 - **Prioritization:** Vulnerabilities that are actively exploited according to [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) are highlighted and always reported. Images whose base OS no longer receives security updates (end of life) are flagged.
 - **Before/after on updates:** "this update: +3 new, −9 fixed".
 - **Notifications via Pushover and/or email (SMTP)**, set up directly in the dashboard, with a test message. Malware findings are sent with high priority on Pushover.
-- **Dashboard** with an overview per Compose project, a detail page per container, filters (High and above, fixable only, KEV) and a settings page.
+- **Dashboard** with an overview per Compose project, a detail page per container, filters (High and above, fixable only, KEV), a search across all containers for a CVE number or package name, and a settings page. It also shows how old the Trivy database, the ClamAV signatures and the KEV catalog are.
 - **Accept risk per container:** for legacy apps that cannot be updated without breaking, DockAngel then only reports malware and newly actively exploited vulnerabilities, and leaves them out of the totals.
 - **AI assistant (MCP):** Claude Code and other assistants can query the results directly and help you assess them.
 
@@ -170,6 +171,8 @@ After the daily scan, DockAngel looks for new images without downloading anythin
 
 The overview then shows ⬆ and the version, and a notification is sent once per new version. On the container's detail page, **Check new image** downloads the image once into a temporary folder, verifies every layer against its checksum, scans it with Trivy and ClamAV and deletes it again. Nothing ends up in Docker, the socket proxy stays read-only. The result compares the new image with the running one: malware, vulnerabilities fixed and new, and newly actively exploited ones.
 
+**Check now** under Settings → Updates starts the search right away instead of waiting for the next daily scan.
+
 When you then install the update, DockAngel recognizes the checked image by its digest and takes over the malware result instead of scanning again. With `UPDATE_AUTO_SCAN=true`, new images are checked automatically. Locally built images without a registry are never looked up, so no private image names leave your server.
 
 ## Accept risk (legacy apps)
@@ -230,6 +233,7 @@ All options with explanations are listed in [`.env.example`](.env.example). The 
 | `CLAMAV_IGNORE_SIGNATURES` / `CLAMAV_IGNORE_PATHS` | – | hide false positives (`*` allowed) |
 | `TRIVY_SCANNERS` | `vuln` | `vuln,secret` additionally finds embedded keys |
 | `OSV_MALWARE_CHECK` | `true` | malicious package check (sends package names to api.osv.dev) |
+| `OSV_VULN_CHECK` | `true` | also check Python packages for vulnerabilities in OSV (sends package names to api.osv.dev) |
 | `UPDATE_CHECK` | `true` | daily check for new images (registry and GitHub releases) |
 | `UPDATE_AUTO_SCAN` | `false` | check new images automatically instead of on demand |
 | `GITHUB_TOKEN` | – | optional, for more than 60 GitHub release lookups per hour |
@@ -253,7 +257,7 @@ Measured on an Apple M machine (Docker Desktop, ClamAV 1.4.6, Trivy 0.76.2):
   - `mirror.gcr.io`/`ghcr.io` for the Trivy database
   - `database.clamav.net` for the ClamAV signatures
   - `cisa.gov` (fallback `raw.githubusercontent.com`) for the KEV catalog
-  - `api.osv.dev` for the malicious package check. Only package name, version and ecosystem are sent, no container or host names. Can be disabled with `OSV_MALWARE_CHECK=false`.
+  - `api.osv.dev` for the malicious package check and the Python vulnerability check. Only package name, version and ecosystem are sent, no container or host names. Can be disabled with `OSV_MALWARE_CHECK=false` and `OSV_VULN_CHECK=false`.
   - `api.pushover.net` or your SMTP server for notifications
   - The registries of your images (e.g. `ghcr.io`, Docker Hub) and `api.github.com` for the update check. GitHub only receives repository names from the image labels. Can be disabled with `UPDATE_CHECK=false`.
 

@@ -33,7 +33,8 @@ KINDS = ("any", "vuln", "secret", "malicious-pkg")
 INSTRUCTIONS = (
     "DockAngel monitors the Docker containers of a home server: CVE scans with Trivy, malware scans with ClamAV "
     "on image updates, checks against known malicious packages (OSV) and actively exploited vulnerabilities "
-    "(CISA KEV). Start with get_overview, then go into detail with get_container/list_findings. "
+    "(CISA KEV). Python packages are also checked against OSV vulnerability data, which often lists new "
+    "issues days before Trivy; such findings link to osv.dev. Start with get_overview, then go into detail with get_container/list_findings. "
     "fix_status explains missing fixes (affected = fix pending, will_not_fix = the distribution plans no fix). "
     "Containers with risk_accepted are legacy apps the owner cannot update; they are excluded from the totals and "
     "only malware and actively exploited vulnerabilities are reported for them. "
@@ -59,8 +60,8 @@ TOOLS = [
         "title": "Overview of all containers",
         "description": "DockAngel status and all monitored containers with vulnerability counters "
                        "(by severity, fixable, KEV = distinct actively exploited CVEs, malicious packages), base OS "
-                       "incl. end of life, risk acceptance, last CVE scan and last malware scan. Totals exclude "
-                       "containers with accepted risk.",
+                       "incl. end of life, risk acceptance, last CVE scan and last malware scan, plus the age of "
+                       "the vulnerability and signature databases. Totals exclude containers with accepted risk.",
         "inputSchema": _schema(),
         "annotations": READ_ONLY,
     },
@@ -345,6 +346,7 @@ class MCPServer:
             "status": self.engine.status,
             "last_daily_scan": self.state.meta_get("last_daily"),
             "next_daily_scan": self.engine.next_daily.isoformat() if self.engine.next_daily else None,
+            "databases": self.engine.databases(),
             "notifications": list(self.notifier.channels),
             "notify_rules": {"min_severity": self.cfg.notify_min_severity, "kev_always": self.cfg.notify_kev,
                              "only_fixable": self.cfg.notify_only_fixable},
@@ -408,19 +410,12 @@ class MCPServer:
 
     def _tool_find_vulnerability(self, args: dict) -> dict:
         query = self._str(args, "query", required=True)
-        upper = query.upper()
-        if upper.startswith(("CVE-", "GHSA-", "MAL-", "GO-", "PYSEC-", "SECRET:")):
-            where, value = "UPPER(f.vuln_id) = ?", upper
-        else:
-            where, value = "LOWER(f.pkg) LIKE ?", f"%{query.lower()}%"
-        rows = self.state.rows(
-            "SELECT c.name, c.image_ref, f.vuln_id, f.pkg, f.installed, f.fixed, f.status, f.severity, f.kev, "
-            "f.title FROM findings f JOIN containers c ON c.image_id = f.image_id "
-            f"WHERE c.removed_at IS NULL AND {where} ORDER BY c.name, f.vuln_id LIMIT 201", (value,))
+        rows, truncated = self.state.search_findings(query)
         hits = [{"container": r["name"], "image": r["image_ref"], "id": r["vuln_id"], "package": r["pkg"],
                  "installed": r["installed"], "fixed": r["fixed"] or None, "fix_status": r["status"] or None,
-                 "severity": r["severity"], "kev": bool(r["kev"]), "title": r["title"]} for r in rows[:200]]
-        return {"query": query, "matches": len(hits), "truncated": len(rows) > 200,
+                 "severity": r["severity"], "kev": bool(r["kev"]), "title": r["title"], "url": r["url"] or None}
+                for r in rows]
+        return {"query": query, "matches": len(hits), "truncated": truncated,
                 "affected_containers": sorted({h["container"] for h in hits}), "results": hits}
 
     def _tool_get_activity(self, args: dict) -> dict:

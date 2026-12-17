@@ -120,6 +120,9 @@ class FakeEngine:
     status = "bereit"
     next_daily = None
 
+    def databases(self):
+        return {"trivy": None, "clamav": {"updated_at": None}, "kev": None, "osv": {"malicious_packages": True, "python_vulnerabilities": True}}
+
     def submit(self, job):
         pass
 

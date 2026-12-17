@@ -269,7 +269,7 @@ class ClamAVTests(unittest.TestCase):
 
 class OSVTests(unittest.TestCase):
     def test_only_mal_ids_and_mapping(self):
-        osv = intel.OSVMalware(enabled=True)
+        osv = intel.OSV(malware=True)
         packages = [("node-pkg", "evil-pkg", "1.0.0", "/app/node_modules/evil-pkg/package.json"),
                     ("node-pkg", "evil-pkg", "1.0.0", "/other"),
                     ("python-pkg", "requests", "2.0", "/usr/lib/python3/requests"),
@@ -281,6 +281,81 @@ class OSVTests(unittest.TestCase):
         self.assertEqual(len(sent), 2)  # dedupliziert, OS-Pakete nicht gesendet
         self.assertEqual([(f.vuln_id, f.pkg, f.kind) for f in findings], [("MAL-2026-42", "evil-pkg", "malicious-pkg")])
 
+
+    def test_python_vulns_from_osv(self):
+        cache = os.path.join(tempfile.mkdtemp(), "osv.json")
+        osv = intel.OSV(malware=True, vulns=True, cache_path=cache)
+        packages = [("python-pkg", "orjson", "3.11.0", "/usr/lib/python3/site-packages/orjson"),
+                    ("python-pkg", "Jinja2", "3.1.0", "/app/jinja2"),
+                    ("node-pkg", "lodash", "4.17.0", "/app/node_modules/lodash")]
+        batch = {"results": [
+            {"vulns": [{"id": "PYSEC-2026-4406", "modified": "m1"}, {"id": "GHSA-hx9q-6w63-j58v", "modified": "m2"},
+                       {"id": "PYSEC-2026-107", "modified": "m3"}, {"id": "PYSEC-2026-1", "modified": "m4"}]},
+            {"vulns": [{"id": "PYSEC-2026-9", "modified": "m5"}]},
+            {"vulns": [{"id": "GHSA-npm-only", "modified": "m6"}]},  # npm: nur Schadpakete, keine Lücken
+        ]}
+        rng = lambda *ev: [{"type": "ECOSYSTEM", "events": list(ev)}]  # noqa: E731
+        details = {
+            "PYSEC-2026-4406": {"aliases": ["CVE-2026-120506", "GHSA-x24x-6cph-g679"], "summary": "Heap overflow",
+                                "affected": [{"package": {"name": "orjson"},
+                                              "ranges": rng({"introduced": "3.10.6"}, {"last_affected": "3.13.0"})}]},
+            "GHSA-hx9q-6w63-j58v": {"aliases": ["CVE-2025-67221", "PYSEC-2026-107"], "summary": "Recursion",
+                                    "database_specific": {"severity": "HIGH"},
+                                    "affected": [{"package": {"name": "orjson"},
+                                                  "ranges": rng({"introduced": "0"}, {"fixed": "3.11.6"})}]},
+            "PYSEC-2026-107": {"aliases": ["CVE-2025-67221", "GHSA-hx9q-6w63-j58v"],
+                               "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"}],
+                               "affected": [{"package": {"name": "orjson"},
+                                             "ranges": rng({"introduced": "0"}, {"fixed": "3.11.5"})}]},
+            "PYSEC-2026-1": {"aliases": [], "withdrawn": "2026-12-01", "affected": []},
+            "PYSEC-2026-9": {"aliases": ["CVE-2026-9"], "details": "Known to Trivy already\nmore",
+                             "affected": [{"package": {"name": "jinja2"}, "ranges": rng({"introduced": "0"}, {"fixed": "3.1.5"})}]},
+        }
+
+        def fake(url, payload=None, timeout=60):
+            return batch if payload is not None else details[url.rsplit("/", 1)[1]]
+
+        known = [Finding("CVE-2026-9", "jinja2", "3.1.0")]  # Trivy hat sie schon (Name anders geschrieben)
+        with mock.patch.object(intel, "_http_json", side_effect=fake) as http:
+            found = {f.vuln_id: f for f in osv.check(packages, known)}
+        self.assertEqual(set(found), {"CVE-2026-120506", "CVE-2025-67221"})
+        new = found["CVE-2026-120506"]
+        self.assertEqual((new.pkg, new.installed, new.fixed, new.status, new.severity, new.kind),
+                         ("orjson", "3.11.0", "", "affected", "UNKNOWN", "vuln"))
+        self.assertTrue(new.url.endswith("/PYSEC-2026-4406") and intel.is_osv_vuln(new))
+        old = found["CVE-2025-67221"]  # PYSEC + GHSA zusammengeführt
+        self.assertEqual((old.severity, old.fixed, old.status), ("HIGH", "3.11.6", "fixed"))
+        self.assertEqual(http.call_count, 1 + 5)
+
+        # Zweiter Lauf: Details kommen aus dem Cache, ohne Fix-lose Lücken bei TRIVY_IGNORE_UNFIXED
+        osv2 = intel.OSV(malware=True, vulns=True, cache_path=cache)
+        with mock.patch.object(intel, "_http_json", side_effect=fake) as http:
+            found = [f.vuln_id for f in osv2.check(packages, known, include_unfixed=False)]
+        self.assertEqual(found, ["CVE-2025-67221"])
+        self.assertEqual(http.call_count, 1)
+
+    def test_cvss3_and_severity(self):
+        self.assertEqual(intel.cvss3_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"), 9.8)
+        self.assertEqual(intel.cvss3_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"), 7.5)
+        self.assertEqual(intel.cvss3_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"), 6.1)
+        self.assertEqual(intel.cvss3_score("CVSS:3.0/AV:L/AC:H/PR:H/UI:R/S:U/C:N/I:N/A:N"), 0.0)
+        self.assertIsNone(intel.cvss3_score("CVSS:4.0/AV:N/AC:L"))
+        self.assertEqual(intel.osv_severity({"database_specific": {"severity": "MODERATE"}}), "MEDIUM")
+        self.assertEqual(intel.primary_id("PYSEC-1", ["GHSA-b", "CVE-2026-2", "CVE-2026-1"]), "CVE-2026-1")
+
+
+class TrivyDbTests(unittest.TestCase):
+    def test_db_info(self):
+        from dockangel.trivy import Trivy
+        cfg = make_cfg()
+        trivy = Trivy(cfg)
+        self.assertIsNone(trivy.db_info())
+        os.makedirs(os.path.join(cfg.trivy_cache_dir, "db"))
+        with open(os.path.join(cfg.trivy_cache_dir, "db", "metadata.json"), "w") as fh:
+            fh.write('{"Version":2,"NextUpdate":"2026-12-18T06:28:36.373537484Z",'
+                     '"UpdatedAt":"2026-12-17T06:28:36.373537484Z","DownloadedAt":"0001-01-01T00:00:00Z"}')
+        self.assertEqual(trivy.db_info(), {"updated_at": "2026-12-17T06:28:36+00:00",
+                                           "next_update": "2026-12-18T06:28:36+00:00", "downloaded_at": None})
 
 class ReportTests(unittest.TestCase):
     def test_update_with_malware(self):
