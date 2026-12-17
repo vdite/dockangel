@@ -76,7 +76,8 @@ services:
       LANGUAGE: ${LANGUAGE:-}
       DASHBOARD_PORT: "8080"
       DASHBOARD_USER: ${DASHBOARD_USER:-admin}
-      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      # Required: the port is published on all interfaces, so the dashboard must not run without a password
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?Set DASHBOARD_PASSWORD in the environment variables}
       DASHBOARD_URL: ${DASHBOARD_URL:-}
 
       VULN_SCAN_TIMES: ${VULN_SCAN_TIMES:-03:30}

@@ -344,6 +344,42 @@ class OSVTests(unittest.TestCase):
         self.assertEqual(intel.primary_id("PYSEC-1", ["GHSA-b", "CVE-2026-2", "CVE-2026-1"]), "CVE-2026-1")
 
 
+    def test_pagination_and_partial_failure(self):
+        osv = intel.OSV(malware=True, vulns=True)
+        packages = [("python-pkg", "evil", "1.0", "/a"), ("python-pkg", "orjson", "3.11.0", "/b")]
+        pages = [
+            {"results": [{"vulns": [{"id": "MAL-2026-1"}]}, {"vulns": [{"id": "PYSEC-1"}], "next_page_token": "p2"}]},
+            {"results": [{"vulns": [{"id": "PYSEC-2"}]}]},
+        ]
+        sent = []
+
+        def fake(url, payload=None, timeout=60):
+            if payload is None:
+                raise OSError("detail timeout")
+            sent.append(payload["queries"])
+            return pages[len(sent) - 1]
+
+        with mock.patch.object(intel, "_http_json", side_effect=fake):
+            with self.assertRaises(intel.OSVError) as ctx:
+                osv.check(packages)
+        self.assertEqual(sent[1], [{"package": {"ecosystem": "PyPI", "name": "orjson"}, "version": "3.11.0",
+                                    "page_token": "p2"}])
+        self.assertEqual([f.vuln_id for f in ctx.exception.partial], ["MAL-2026-1"])  # Schadpaket bleibt erhalten
+
+    def test_pep440_fix_versions(self):
+        v = intel._version
+        self.assertLess(v("1.2rc1"), v("1.2"))
+        self.assertLess(v("1.0.dev1"), v("1.0a1"))
+        self.assertLess(v("1.2"), v("1.2.post1"))
+        self.assertEqual(v("1.2"), v("1.2.0"))
+        self.assertLess(v("2.0b2"), v("2.0rc1"))
+        self.assertGreater(v("1!0.1"), v("9.9"))
+        affected = [{"package": {"name": "pkg"}, "ranges": [{"type": "ECOSYSTEM", "events": [
+            {"introduced": "0"}, {"fixed": "1.2"}, {"introduced": "2.0"}, {"fixed": "2.0.1"}]}]}]
+        self.assertEqual(intel.fixed_version(affected, "pkg", "1.2rc1"), "1.2")
+        self.assertEqual(intel.fixed_version(affected, "pkg", "2.0"), "2.0.1")
+
+
 class TrivyDbTests(unittest.TestCase):
     def test_db_info(self):
         from dockangel.trivy import Trivy

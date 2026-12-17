@@ -147,7 +147,11 @@ class FakeKEV:
 
 
 class FakeOSV:
-    def check(self, packages):
+    error = None
+
+    def check(self, packages, known=(), include_unfixed=True):
+        if self.error:
+            raise self.error
         return []
 
 
@@ -331,6 +335,15 @@ class PrecheckTests(unittest.TestCase):
         self.assertTrue(self.engine._reuse_precheck(rep, updated))
         self.assertEqual(rep.malware.status, "infected")
         self.assertEqual(self.state.last_malware_scan("app")["reason"], "precheck")
+
+    def test_osv_failure_fails_the_check(self):
+        from dockangel.intel import OSVError
+        self.engine.osv.error = OSVError("OSV query failed: timeout")
+        self.engine._update_scan(Job("update_scan", targets=("app",), digest=self.new))
+        row = self.state.update_scan(self.new)
+        self.assertEqual(row["status"], "error")  # nicht grün, obwohl OSV-Funde fehlen würden
+        self.assertIn("OSV", report.update_verdict(row, None)[1])
+        self.assertFalse(os.path.exists(self.trivy.dirs[0]))
 
     def test_failed_download_is_reported(self):
         bad = Candidate("app", "version", "app:2.0", "sha256:" + "9" * 64, "2.0", "1.0", True, "")

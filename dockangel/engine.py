@@ -19,7 +19,7 @@ from .clamav import ClamAV, ClamAVError
 from .config import SEV_RANK, Config
 from .i18n import tr
 from .dockerapi import DockerAPI
-from .intel import KEV, OSV, is_osv_vuln
+from .intel import KEV, OSV, OSVError, is_osv_vuln
 from .models import KIND_MALICIOUS_PKG, ContainerInfo, ContainerReport, Finding, MalwareResult
 from .notify import Notifier
 from .registry import Registry, RegistryError, parse_ref
@@ -360,11 +360,16 @@ class Engine:
             return str(exc)
         try:
             extra = self._osv(result)
-        except Exception as exc:  # noqa: BLE001 - OSV ist ein Zusatz, kein Grund zum Abbruch
-            log.warning("OSV check failed: %s", exc)
-            # Bisherige OSV-Funde behalten, sonst gelten sie als behoben und kommen morgen als "neu" zurück
-            extra = [f for f in self.state.findings(c.image_id) if f.kind == KIND_MALICIOUS_PKG or is_osv_vuln(f)]
-            extra = [f for f in extra if not any(f.vkey == t.vkey for t in result.findings)]
+        except OSVError as exc:  # OSV ist ein Zusatz, kein Grund, den CVE-Scan zu verwerfen
+            log.warning("%s: %s", c.name, exc)
+            # Bisherige OSV-Funde behalten, sonst gelten sie als behoben und kommen morgen als "neu" zurück.
+            # Frisch erkannte Schadpakete (partial) kommen dazu.
+            extra = list(exc.partial)
+            have = {f.vkey for f in result.findings + extra}
+            for f in self.state.findings(c.image_id):
+                if (f.kind == KIND_MALICIOUS_PKG or is_osv_vuln(f)) and f.vkey not in have:
+                    extra.append(f)
+                    have.add(f.vkey)
         for f in result.findings + extra:
             f.kev = self.kev.contains(f.vuln_id)
         for f in extra:
@@ -380,7 +385,7 @@ class Engine:
         return None
 
     def _osv(self, result) -> list[Finding]:
-        """Schadpakete und Python-Lücken aus OSV, die Trivy nicht schon gefunden hat."""
+        """Schadpakete und Python-Lücken aus OSV, die Trivy nicht schon gefunden hat. Fehler: OSVError."""
         return self.osv.check(result.packages, result.findings, include_unfixed=not self.cfg.trivy_ignore_unfixed)
 
     def _malware_scan(self, c: ContainerInfo, reason: str) -> MalwareResult:
@@ -502,11 +507,9 @@ class Engine:
             self.registry.write_oci_layout(image, workdir)
             self.status = tr("CVE-Scan des neuen Images", "CVE scan of new image") + f": {name}"
             result = self.trivy.scan_layout(workdir)
-            try:
-                extra = self._osv(result)
-            except Exception as exc:  # noqa: BLE001
-                log.warning("OSV check failed: %s", exc)
-                extra = []
+            # Ohne OSV wäre das Ergebnis geschönt (Schadpakete fehlen, OSV-Lücken gelten als behoben):
+            # dann lieber als fehlgeschlagen melden, "Erneut prüfen" geht ja jederzeit
+            extra = self._osv(result)
             for f in result.findings + extra:
                 f.kev = self.kev.contains(f.vuln_id)
             self.state.save_image_scan(candidate_key(cand.digest), cand.ref, result.os, result.eosl,
@@ -520,7 +523,7 @@ class Engine:
             malware = merge_malware(parts)
             self.state.finish_update_scan(cand.digest, size, malware)
             log.info("Pre-update check of %s: malware %s, %d files", cand.ref, malware.status, malware.files)
-        except (RegistryError, TrivyError, ClamAVError, OSError) as exc:
+        except (RegistryError, TrivyError, ClamAVError, OSVError, OSError) as exc:
             log.error("Pre-update check of %s failed: %s", cand.ref, exc)
             self.state.finish_update_scan(cand.digest, size, None, short_error(exc))
         finally:

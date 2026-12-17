@@ -112,13 +112,38 @@ OSV_LINK = "https://osv.dev/vulnerability/"
 # Ökosysteme, in denen zusätzlich normale Lücken aus OSV übernommen werden. Für Python ist das sinnvoll:
 # Die Trivy-Datenbank kennt nur von GitHub geprüfte Einträge, die PyPA-Datenbank (PYSEC) ist oft Tage schneller.
 OSV_VULN_ECOSYSTEMS = frozenset({"PyPI"})
+OSV_MAX_PAGES = 20
 _GHSA_SEVERITY = {"CRITICAL": "CRITICAL", "HIGH": "HIGH", "MODERATE": "MEDIUM", "MEDIUM": "MEDIUM", "LOW": "LOW"}
-_VERSION_RE = re.compile(r"^v?(\d+(?:\.\d+)*)")
+_PEP440 = re.compile(
+    r"^v?(?:(?P<epoch>\d+)!)?(?P<release>\d+(?:\.\d+)*)"
+    r"(?:[-_.]?(?P<pre>alpha|a|beta|b|preview|pre|c|rc)[-_.]?(?P<pre_n>\d*))?"
+    r"(?:-(?P<post_implicit>\d+)|[-_.]?(?P<post>post|rev|r)[-_.]?(?P<post_n>\d*))?"
+    r"(?:[-_.]?(?P<dev>dev)[-_.]?(?P<dev_n>\d*))?(?:\+[a-z0-9.]*)?$", re.IGNORECASE)
+_PRE_RANK = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2, "pre": 2, "preview": 2}
 
 
-def _version(text: str) -> tuple[int, ...] | None:
-    m = _VERSION_RE.match((text or "").strip())
-    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+def _version(text: str) -> tuple | None:
+    """Sortierschlüssel nach PEP 440 (dev < a < b < rc < final < post), None wenn nicht lesbar."""
+    m = _PEP440.match((text or "").strip())
+    if not m:
+        return None
+    release = [int(x) for x in m["release"].split(".")]
+    while len(release) > 1 and release[-1] == 0:
+        release.pop()  # 1.0 == 1.0.0
+    if m["pre"]:
+        pre = (_PRE_RANK[m["pre"].lower()], int(m["pre_n"] or 0))
+    elif m["dev"] and not (m["post"] or m["post_implicit"]):
+        pre = (-1, 0)  # 1.0.dev1 kommt vor 1.0a1
+    else:
+        pre = (3, 0)
+    post = int(m["post_implicit"] or m["post_n"] or 0) if (m["post"] or m["post_implicit"]) else -1
+    dev = (0, int(m["dev_n"] or 0)) if m["dev"] else (1, 0)
+    return (int(m["epoch"] or 0), tuple(release), pre, post, dev)
+
+
+def _newer(a: str, b: str) -> bool:
+    ka, kb = _version(a), _version(b)
+    return ka is not None and (kb is None or ka > kb)
 
 
 def _norm_pkg(name: str) -> str:
@@ -182,9 +207,14 @@ def fixed_version(affected: list[dict], name: str, installed: str) -> str:
                 continue
             for event in rng.get("events") or []:
                 fix = event.get("fixed")
-                if fix and (cur is None or (_version(fix) or ()) > cur):
+                if not fix:
+                    continue
+                key = _version(fix)
+                # Nicht lesbare Versionen behalten: OSV sagt ja, dass die installierte betroffen ist
+                if cur is None or key is None or key > cur:
                     fixes.add(fix)
-    return min(fixes, key=lambda v: _version(v) or ()) if fixes else ""
+    readable = sorted((f for f in fixes if _version(f) is not None), key=_version)
+    return (readable or sorted(fixes) or [""])[0]
 
 
 def primary_id(vuln_id: str, aliases: list[str]) -> str:
@@ -195,6 +225,14 @@ def primary_id(vuln_id: str, aliases: list[str]) -> str:
         if found:
             return found[0]
     return vuln_id
+
+
+class OSVError(RuntimeError):
+    """OSV-Abgleich gescheitert. ``partial`` enthält, was trotzdem sicher erkannt wurde (Schadpakete)."""
+
+    def __init__(self, message: str, partial: list[Finding] | None = None):
+        super().__init__(message)
+        self.partial = partial or []
 
 
 def is_osv_vuln(f: Finding) -> bool:
@@ -281,27 +319,56 @@ class OSV:
                 unique.setdefault((ecosystem, name, version), location)
         if not unique:
             return []
-        keys = list(unique)
         malicious: list[Finding] = []
         hits: list[tuple[tuple[str, str, str], str, str]] = []  # (Paket, OSV-ID, modified)
-        for start in range(0, len(keys), 1000):
-            batch = keys[start:start + 1000]
-            payload = {"queries": [{"package": {"ecosystem": e, "name": n}, "version": v} for e, n, v in batch]}
-            data = _http_json(OSV_BATCH_URL, payload, timeout=120)
-            for key, result in zip(batch, data.get("results") or []):
+        try:
+            for key, vuln in self._query(list(unique)):
                 ecosystem, name, version = key
-                for vuln in result.get("vulns") or []:
-                    vid = vuln.get("id", "")
-                    if vid.startswith("MAL-"):
-                        if self.malware:
-                            malicious.append(Finding(
-                                vuln_id=vid, pkg=name, installed=version, severity="CRITICAL",
-                                title=f"Bekanntes Schadpaket ({ecosystem})", url=OSV_LINK + vid,
-                                target=unique[key], kind=KIND_MALICIOUS_PKG,
-                            ))
-                    elif self.vulns and ecosystem in OSV_VULN_ECOSYSTEMS and vid:
-                        hits.append((key, vid, vuln.get("modified", "")))
-        return malicious + (self._vulns(hits, unique, known, include_unfixed) if hits else [])
+                vid = vuln.get("id", "")
+                if vid.startswith("MAL-"):
+                    if self.malware:
+                        malicious.append(Finding(
+                            vuln_id=vid, pkg=name, installed=version, severity="CRITICAL",
+                            title=f"Bekanntes Schadpaket ({ecosystem})", url=OSV_LINK + vid,
+                            target=unique[key], kind=KIND_MALICIOUS_PKG,
+                        ))
+                elif self.vulns and ecosystem in OSV_VULN_ECOSYSTEMS and vid:
+                    hits.append((key, vid, vuln.get("modified", "")))
+        except Exception as exc:  # noqa: BLE001
+            raise OSVError(f"OSV query failed: {exc}") from exc
+        try:
+            vulns = self._vulns(hits, unique, known, include_unfixed) if hits else []
+        except Exception as exc:  # noqa: BLE001 - Schadpakete trotzdem weitergeben
+            raise OSVError(f"OSV vulnerability details failed: {exc}", partial=malicious) from exc
+        return malicious + vulns
+
+    def _query(self, keys: list[tuple[str, str, str]]):
+        """querybatch in Blöcken zu 1000, mit Folgeseiten (next_page_token) je Paket."""
+        for start in range(0, len(keys), 1000):
+            pending = [(key, None) for key in keys[start:start + 1000]]
+            for _ in range(OSV_MAX_PAGES):
+                if not pending:
+                    break
+                queries = []
+                for (e, n, v), token in pending:
+                    q = {"package": {"ecosystem": e, "name": n}, "version": v}
+                    if token:
+                        q["page_token"] = token
+                    queries.append(q)
+                data = _http_json(OSV_BATCH_URL, {"queries": queries}, timeout=120)
+                results = data.get("results") or []
+                if len(results) != len(pending):
+                    raise ValueError(f"expected {len(pending)} results, got {len(results)}")
+                nxt = []
+                for (key, _), result in zip(pending, results):
+                    for vuln in result.get("vulns") or []:
+                        yield key, vuln
+                    if result.get("next_page_token"):
+                        nxt.append((key, result["next_page_token"]))
+                pending = nxt
+            else:
+                if pending:
+                    raise ValueError("too many result pages")
 
     def _vulns(self, hits, unique, known, include_unfixed: bool) -> list[Finding]:
         details = self._details({vid: modified for _, vid, modified in hits})
@@ -324,7 +391,7 @@ class OSV:
             if other is not None:
                 if f.rank > other.rank:
                     other.severity = f.severity
-                if f.fixed and (not other.fixed or (_version(f.fixed) or ()) > (_version(other.fixed) or ())):
+                if f.fixed and (not other.fixed or _newer(f.fixed, other.fixed)):
                     other.fixed, other.status = f.fixed, f.status  # Quellen uneins: die sichere, höhere Version
                 if not other.title:
                     other.title = f.title
