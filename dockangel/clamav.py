@@ -32,6 +32,10 @@ log = logging.getLogger(__name__)
 CHUNK = 1 << 20
 
 
+class ScanAborted(Exception):
+    """Der Scan wurde abgebrochen, weil sein Ergebnis niemand mehr braucht (Container weg oder neues Image)."""
+
+
 class ClamAVError(RuntimeError):
     pass
 
@@ -106,6 +110,7 @@ class ClamAV:
         self.socket_path = socket_path or os.path.join(tmp, "dockangel-clamd.sock")
         self.clamd_conf = os.path.join(tmp, "dockangel-clamd.conf")
         self.freshclam_conf = os.path.join(tmp, "dockangel-freshclam.conf")
+        self.temp_dir = os.path.join(cfg.tmp_dir, "clamd")
         self._stamp = os.path.join(cfg.clamav_db_dir, ".dockangel-last-update")
         self._proc: subprocess.Popen | None = None
         self._lock = threading.RLock()
@@ -115,6 +120,10 @@ class ClamAV:
     # ------------------------------------------------------------ Konfiguration
     def write_configs(self) -> None:
         os.makedirs(self.cfg.clamav_db_dir, exist_ok=True)
+        # clamd schreibt jeden gestreamten Inhalt erst in eine Zwischendatei. Standard ist /tmp, im Container
+        # ein kleines tmpfs (64 MB): Bei großen Dateien und mehreren Threads lief es voll, und clamd meldete
+        # "No space left on device" statt eines Ergebnisses. Deshalb auf das Daten-Volume.
+        os.makedirs(self.temp_dir, exist_ok=True)
         mb = self.cfg.clamav_max_file_mb
         clamd = f"""\
 LocalSocket {self.socket_path}
@@ -123,6 +132,7 @@ FixStaleSocket yes
 Foreground yes
 LogTime yes
 DatabaseDirectory {self.cfg.clamav_db_dir}
+TemporaryDirectory {self.temp_dir}
 MaxThreads {self.cfg.clamav_threads + 1}
 MaxQueue 200
 ReadTimeout 300
@@ -322,9 +332,16 @@ Bytecode yes
             fnmatch.fnmatchcase(path, p) for p in self.cfg.clamav_ignore_paths
         )
 
-    def scan_tar(self, chunks: Iterable[bytes], progress=None) -> MalwareResult:
-        """Scannt alle regulären Dateien eines Tar-Streams (z. B. `docker export`)."""
+    def scan_tar(self, chunks: Iterable[bytes], progress=None, keep_going=None,
+                 check_every: float = 30.0) -> MalwareResult:
+        """Scannt alle regulären Dateien eines Tar-Streams (z. B. `docker export`).
+
+        ``keep_going`` wird höchstens alle ``check_every`` Sekunden gefragt. Liefert es False, bricht der Scan
+        mit ScanAborted ab.
+        """
         t0 = time.monotonic()
+        next_check = t0 + check_every
+        aborted = False
         result = MalwareResult(status="clean", db_version=self.db_version())
         max_bytes = self.cfg.clamav_max_file_mb * 1024 * 1024
         budget = ByteBudget(max(2 * max_bytes, 256 * 1024 * 1024))
@@ -361,6 +378,11 @@ Bytecode yes
             try:
                 with tarfile.open(fileobj=stream, mode="r|") as tar:
                     for member in tar:
+                        if keep_going is not None and time.monotonic() >= next_check:
+                            next_check = time.monotonic() + check_every
+                            if not keep_going():
+                                aborted = True
+                                break
                         if not member.isreg() or member.size == 0:
                             continue
                         path = _clean_path(member.name)
@@ -386,6 +408,10 @@ Bytecode yes
                 read_error = exc
             finally:
                 stream.close()
+            if aborted:
+                for f in pending:
+                    f.cancel()
+                raise ScanAborted()
             for f in pending:
                 collect(f)
 

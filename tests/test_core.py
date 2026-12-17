@@ -13,7 +13,7 @@ from unittest import mock
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="dgtest"))
 
 from dockangel import intel, report  # noqa: E402
-from dockangel.clamav import ClamAV, IterStream  # noqa: E402
+from dockangel.clamav import ClamAV, IterStream, ScanAborted  # noqa: E402
 from dockangel.config import Config, ConfigError  # noqa: E402
 from dockangel.engine import Engine, next_daily_run  # noqa: E402
 from dockangel.models import ContainerInfo, ContainerReport, Finding, MalwareHit, MalwareResult  # noqa: E402
@@ -262,6 +262,28 @@ class ClamAVTests(unittest.TestCase):
         res = clam.scan_tar(chunked(tar[:700]))  # Stream bricht mitten in einer Datei ab
         self.assertEqual(res.status, "error")
 
+    def test_clamd_temp_dir_is_on_the_data_volume(self):
+        # /tmp im Container ist ein 64-MB-tmpfs: clamd darf seine Zwischendateien dort nicht ablegen
+        cfg = make_cfg()
+        clam = ClamAV(cfg, socket_path=self.sock_path)
+        clam.write_configs()
+        with open(clam.clamd_conf, encoding="utf-8") as fh:
+            conf = fh.read()
+        expected = os.path.join(cfg.data_dir, "tmp", "clamd")
+        self.assertIn(f"TemporaryDirectory {expected}\n", conf)
+        self.assertTrue(os.path.isdir(expected))
+
+    def test_scan_aborts_when_result_is_no_longer_needed(self):
+        cfg = make_cfg()
+        clam = ClamAV(cfg, socket_path=self.sock_path)
+        tar = make_tar({"a": b"fine", "b": b"also fine", "c": b"BAD"})
+        with self.assertRaises(ScanAborted):
+            clam.scan_tar(chunked(tar), keep_going=lambda: False, check_every=0)
+        # Solange der Container noch da ist, läuft der Scan normal durch
+        res = clam.scan_tar(chunked(tar), keep_going=lambda: True, check_every=0)
+        self.assertEqual(res.status, "infected")
+        self.assertEqual(res.files, 3)
+
     def test_iterstream(self):
         stream = io.BufferedReader(IterStream(iter([b"ab", b"", b"cde"])))
         self.assertEqual(stream.read(), b"abcde")
@@ -366,6 +388,25 @@ class OSVTests(unittest.TestCase):
                                     "page_token": "p2"}])
         self.assertEqual([f.vuln_id for f in ctx.exception.partial], ["MAL-2026-1"])  # Schadpaket bleibt erhalten
 
+    def test_failed_follow_up_page_keeps_found_malicious_packages(self):
+        # Seite 1 meldet ein Schadpaket, die Folgeseite scheitert: das Schadpaket darf nicht verloren gehen
+        osv = intel.OSV(malware=True, vulns=True)
+        packages = [("python-pkg", "evil", "1.0", "/a"), ("python-pkg", "orjson", "3.11.0", "/b")]
+        calls = []
+
+        def fake(url, payload=None, timeout=60):
+            calls.append(payload)
+            if len(calls) == 1:
+                return {"results": [{"vulns": [{"id": "MAL-2026-7"}]},
+                                    {"vulns": [{"id": "PYSEC-1"}], "next_page_token": "p2"}]}
+            raise OSError("page 2 timeout")
+
+        with mock.patch.object(intel, "_http_json", side_effect=fake):
+            with self.assertRaises(intel.OSVError) as ctx:
+                osv.check(packages)
+        self.assertIn("query failed", str(ctx.exception))
+        self.assertEqual([f.vuln_id for f in ctx.exception.partial], ["MAL-2026-7"])
+
     def test_pep440_fix_versions(self):
         v = intel._version
         self.assertLess(v("1.2rc1"), v("1.2"))
@@ -454,6 +495,45 @@ class EngineRuleTests(unittest.TestCase):
         now = datetime(2026, 11, 27, 4, 0)
         self.assertEqual(next_daily_run(("03:30",), now), datetime(2026, 11, 28, 3, 30))
         self.assertEqual(next_daily_run(("03:30", "15:00"), now), datetime(2026, 11, 27, 15, 0))
+
+
+class EngineScanFlowTests(unittest.TestCase):
+    def container(self, image="sha256:aaa"):
+        return ContainerInfo(id="c1", name="web", image_ref="nginx:latest", image_id=image, state="running")
+
+    def engine(self, docker, clam=None, state=None):
+        return Engine(make_cfg(), state or mock.Mock(), docker, None, clam or mock.Mock(), mock.Mock(),
+                      None, mock.Mock())
+
+    def test_malware_scan_skipped_when_container_is_gone(self):
+        docker = mock.Mock()
+        docker.container_image_id.return_value = None
+        eng = self.engine(docker)
+        self.assertIsNone(eng._malware_scan(self.container(), "updated"))
+        eng.clam.scan_tar.assert_not_called()
+        eng.state.add_malware_scan.assert_not_called()
+
+    def test_malware_scan_aborted_when_container_is_recreated(self):
+        docker = mock.Mock()
+        docker.container_image_id.return_value = "sha256:aaa"
+        clam = mock.Mock()
+        clam.scan_tar.side_effect = ScanAborted()
+        eng = self.engine(docker, clam)
+        self.assertIsNone(eng._malware_scan(self.container(), "updated"))
+        eng.state.add_malware_scan.assert_not_called()  # kein "Fehler" im Verlauf für ein wertloses Ergebnis
+
+    def test_image_change_queues_update_check(self):
+        state = State(os.path.join(tempfile.mkdtemp(prefix="dgstate"), "t.db"))
+        self.addCleanup(lambda: getattr(state._local, "conn", None) and state._local.conn.close())
+        docker = mock.Mock()
+        eng = self.engine(docker, state=state)
+        eng._process = lambda *a, **k: []
+        docker.list_containers.return_value = [self.container("sha256:aaa")]
+        eng._reconcile()  # Erstlauf: registriert nur
+        self.assertTrue(eng.queue.empty())
+        docker.list_containers.return_value = [self.container("sha256:bbb")]
+        eng._reconcile()
+        self.assertEqual([j.kind for j in eng._drain()], ["update_check"])
 
 
 if __name__ == "__main__":

@@ -334,8 +334,8 @@ class OSV:
                         ))
                 elif self.vulns and ecosystem in OSV_VULN_ECOSYSTEMS and vid:
                     hits.append((key, vid, vuln.get("modified", "")))
-        except Exception as exc:  # noqa: BLE001
-            raise OSVError(f"OSV query failed: {exc}") from exc
+        except Exception as exc:  # noqa: BLE001 - z. B. Folgeseite gescheitert: schon gefundene Schadpakete behalten
+            raise OSVError(f"OSV query failed: {exc}", partial=malicious) from exc
         try:
             vulns = self._vulns(hits, unique, known, include_unfixed) if hits else []
         except Exception as exc:  # noqa: BLE001 - Schadpakete trotzdem weitergeben

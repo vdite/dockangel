@@ -20,6 +20,13 @@ class PlaceholderPasswordTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"DASHBOARD_PASSWORD": value}):
                 self.assertEqual(Config.from_env().dashboard_password, value)
 
+    def test_whitespace_only_password_is_rejected(self):
+        # ${DASHBOARD_PASSWORD:?} in Compose lässt Leerzeichen durch; ohne diese Prüfung liefe das Dashboard offen
+        for value in (" ", "   ", "\t \n"):
+            with mock.patch.dict(os.environ, {"DASHBOARD_PASSWORD": value}):
+                with self.assertRaisesRegex(ConfigError, "whitespace"):
+                    Config.from_env()
+
     def test_generator_placeholder_token_is_rejected(self):
         with mock.patch.dict(os.environ, {"MCP_TOKEN": "[HIER-MCP-TOKEN-EINTRAGEN]"}):
             with self.assertRaisesRegex(ConfigError, "placeholder"):

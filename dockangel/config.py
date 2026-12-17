@@ -157,6 +157,11 @@ class Config:
         if min_sev not in SEV_RANK:
             raise ConfigError(f"NOTIFY_MIN_SEVERITY must be one of {', '.join(SEVERITIES)}")
 
+        raw_password = os.environ.get("DASHBOARD_PASSWORD")
+        if raw_password and not raw_password.strip():
+            # Compose prüft mit ${VAR:?} nur auf fehlend/leer. Leerzeichen kämen durch, würden hier entfernt,
+            # und das Dashboard liefe ohne Login.
+            raise ConfigError("DASHBOARD_PASSWORD consists only of whitespace – set a real password or leave it empty")
         password = _str("DASHBOARD_PASSWORD")
         if password.lower() in PLACEHOLDER_PASSWORDS or _BRACKET_PLACEHOLDER.match(password):
             raise ConfigError("DASHBOARD_PASSWORD is still the placeholder – please set your own password")

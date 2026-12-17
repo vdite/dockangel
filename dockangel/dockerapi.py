@@ -7,7 +7,7 @@ import time
 from collections.abc import Iterator
 
 import docker
-from docker.errors import DockerException
+from docker.errors import DockerException, NotFound
 
 from .models import ContainerInfo
 
@@ -66,6 +66,13 @@ class DockerAPI:
     def export(self, container_id: str) -> Iterator[bytes]:
         """Dateisystem eines Containers als unkomprimierter Tar-Stream (wie `docker export`)."""
         return self.api.export(container_id, chunk_size=1 << 20)
+
+    def container_image_id(self, container_id: str) -> str | None:
+        """Image-ID, mit der der Container gerade läuft. None, wenn es ihn nicht mehr gibt."""
+        try:
+            return self.api.inspect_container(container_id).get("Image") or None
+        except NotFound:
+            return None
 
     def inspect_image(self, image_id: str) -> dict:
         return self.api.inspect_image(image_id)

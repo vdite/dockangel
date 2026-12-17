@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from . import report
-from .clamav import ClamAV, ClamAVError
+from .clamav import ClamAV, ClamAVError, ScanAborted
 from .config import SEV_RANK, Config
 from .i18n import tr
 from .dockerapi import DockerAPI
@@ -224,6 +224,9 @@ class Engine:
                 if ch.kind == "updated":
                     self.state.set_updates(ch.container.name, [])  # wird beim nächsten Update-Check neu ermittelt
             items.append((ch.container, "initial" if initial else ch.kind, ch.prev_image_id))
+        if not initial and any(ch.kind == "updated" for ch in changes):
+            # Neu ermitteln statt bis zum nächsten Tagesscan zu warten (sonst fehlt z. B. ein noch neueres Image)
+            self.submit(Job("update_check", reason="container updated"))
         # Container, deren Scan noch fehlt (z. B. Abbruch beim letzten Mal) nachholen
         changed = {ch.container.name for ch in changes}
         for c in live:
@@ -318,14 +321,16 @@ class Engine:
             if rep.reason == "updated" and self._reuse_precheck(rep, c):
                 targets.remove((rep, c))
         if targets:
+            done: set[str] = set()  # gescannt oder bewusst übersprungen
             try:
                 with self.clam.session():
                     for rep, c in targets:
                         rep.malware = self._malware_scan(c, rep.reason)
+                        done.add(c.name)
             except ClamAVError as exc:
                 log.error("ClamAV not available: %s", exc)
                 for rep, c in targets:
-                    if rep.malware is None:
+                    if rep.malware is None and c.name not in done:
                         rep.malware = MalwareResult(status="error", error=str(exc))
                         self.state.add_malware_scan(c, rep.reason, now_iso(), rep.malware)
 
@@ -388,7 +393,7 @@ class Engine:
         """Schadpakete und Python-Lücken aus OSV, die Trivy nicht schon gefunden hat. Fehler: OSVError."""
         return self.osv.check(result.packages, result.findings, include_unfixed=not self.cfg.trivy_ignore_unfixed)
 
-    def _malware_scan(self, c: ContainerInfo, reason: str) -> MalwareResult:
+    def _malware_scan(self, c: ContainerInfo, reason: str) -> MalwareResult | None:
         self.status = tr("Malware-Scan", "Malware scan") + f": {c.name}"
         log.info("Malware scan of %s ...", c.name)
         started = now_iso()
@@ -396,8 +401,23 @@ class Engine:
         def progress(n: int) -> None:
             self.status = tr("Malware-Scan", "Malware scan") + f": {c.name} ({fmt_int(n)} " + tr("Dateien", "files") + ")"
 
+        def keep_going() -> bool:
+            # Container entfernt oder mit neuem Image neu erstellt? Dann ist dieses Ergebnis wertlos.
+            try:
+                return self.docker.container_image_id(c.id) == c.image_id
+            except Exception:  # noqa: BLE001 - im Zweifel weiterscannen
+                return True
+
+        if not keep_going():
+            log.info("Malware scan of %s skipped: container gone or recreated", c.name)
+            return None
         try:
-            result = self.clam.scan_tar(self.docker.export(c.id), progress=progress)
+            result = self.clam.scan_tar(self.docker.export(c.id), progress=progress, keep_going=keep_going)
+        except ScanAborted:
+            log.info("Malware scan of %s aborted: container gone or recreated", c.name)
+            self.state.log(c.name, "info", tr("Malware-Scan abgebrochen: Container entfernt oder neu erstellt",
+                                              "Malware scan aborted: container removed or recreated"))
+            return None
         except Exception as exc:  # noqa: BLE001
             result = MalwareResult(status="error", error=tr("Container-Dateisystem nicht lesbar",
                                                             "Container filesystem not readable") + f": {short_error(exc)}")
